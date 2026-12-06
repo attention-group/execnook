@@ -1,3 +1,3 @@
-module github.com/OUAO-FRANK/sandbox-lab
+module github.com/attention-group/execnook
 
 go 1.22
