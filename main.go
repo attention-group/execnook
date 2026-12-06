@@ -3,6 +3,8 @@ package main
 import (
 	"log"
 	"net/http"
+
+	"github.com/attention-group/execnook/internal/httpapi"
 )
 
 func main() {
@@ -12,9 +14,5 @@ func main() {
 }
 
 func newHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok\n"))
-	})
-	return mux
+	return httpapi.NewHandler()
 }
