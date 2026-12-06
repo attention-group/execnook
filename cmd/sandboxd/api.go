@@ -1,0 +1,60 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/attention-group/execnook/internal/httpapi"
+)
+
+func runAPI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("sandboxd api", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	listen := flags.String("listen", "127.0.0.1:8080", "HTTP listen address")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "sandboxd api does not accept positional arguments")
+		return 2
+	}
+
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		fmt.Fprintf(stderr, "API listen failed: %v\n", err)
+		return 1
+	}
+	defer listener.Close()
+
+	server := &http.Server{
+		Handler:           httpapi.NewHandler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	defer server.Close()
+
+	result := make(chan error, 1)
+	go func() { result <- server.Serve(listener) }()
+	fmt.Fprintf(stdout, "ExecNook API listening on http://%s\n", listener.Addr())
+
+	select {
+	case err = <-result:
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err = server.Shutdown(shutdownCtx)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(stderr, "API server failed: %v\n", err)
+		return 1
+	}
+	return 0
+}
