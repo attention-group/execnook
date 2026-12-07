@@ -1,0 +1,2153 @@
+openapi: 3.1.0
+info:
+  title: ExecNook API
+  version: 1.0.0
+  description: Target contract for the v1 control plane. Project operations require resource-level project
+    authorization. Project owners and administrators manage membership and service tokens; platform operations
+    require platform authorization. Platform authorization alone grants no access to project content.
+security:
+  - Bearer: []
+paths:
+  /healthz:
+    get:
+      operationId: checkLiveness
+      security: []
+      responses:
+        '200':
+          description: Probe passed.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                ok
+  /readyz:
+    get:
+      operationId: checkReadiness
+      security: []
+      responses:
+        '200':
+          description: Probe passed.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                ok
+        '503':
+          description: A required dependency is unavailable or required database migrations are incomplete.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                not ready
+  /v1/projects/{projectID}/templates:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: listTemplateVersions
+      summary: List approved template versions
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TemplateVersionPage'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/templates/{versionID}:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: versionID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getTemplateVersion
+      summary: Get an approved template version
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TemplateVersion'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/sandboxes:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: createSandbox
+      summary: Create a sandbox
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SandboxCreate'}
+            example:
+              template_version_id: go-ci-1
+      responses:
+        '202':
+          description: Accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Sandbox'}
+              example:
+                id: sbx_123
+                template_version_id: go-ci-1
+                status: creating
+                cleanup_status: pending
+                expires_at: '2026-12-07T04:00:00Z'
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+    get:
+      operationId: listSandboxes
+      summary: List sandboxes
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SandboxPage'}
+              example:
+                items:
+                  - id: sbx_123
+                    template_version_id: go-ci-1
+                    status: creating
+                    cleanup_status: pending
+                    expires_at: '2026-12-07T04:00:00Z'
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/sandboxes/{id}:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getSandbox
+      summary: Get sandbox status
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Sandbox'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+    delete:
+      operationId: deleteSandbox
+      summary: Start or check sandbox cleanup
+      description: Repeated requests return the current cleanup state for a retained sandbox record.
+      responses:
+        '202':
+          description: Cleanup is pending.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Sandbox'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+        '200':
+          description: Cleanup is confirmed complete.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Sandbox'}
+              example:
+                id: sbx_123
+                template_version_id: go-ci-1
+                status: deleted
+                cleanup_status: complete
+                expires_at: '2026-12-07T04:00:00Z'
+  /v1/projects/{projectID}/sandboxes/{id}/renew:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: renewSandbox
+      summary: Renew a sandbox
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SandboxRenew'}
+            example:
+              ttl_seconds: 3600
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Sandbox'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/sandboxes/{id}/uploads:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: reserveUpload
+      summary: Reserve workspace upload capacity
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UploadRequest'}
+            example:
+              path: src/empty.txt
+              kind: file
+              size_bytes: 0
+              sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Upload'}
+              example:
+                id: upl_123
+                status: reserved
+                expires_at: '2026-12-07T03:00:00Z'
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/sandboxes/{id}/uploads/{uploadID}/content:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: uploadID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    put:
+      operationId: putUploadContent
+      summary: Stream upload content
+      description: The API enforces the reservation and verifies the byte count and SHA-256 while reading
+        the stream.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Success.
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/sandboxes/{id}/uploads/{uploadID}/complete:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: uploadID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: completeUpload
+      summary: Queue a verified workspace import
+      description: Repeating completion for an already completed upload returns the same import operation.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '202':
+          description: Accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+              example:
+                id: op_123
+                sandbox_id: sbx_123
+                kind: import
+                status: queued
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/sandboxes/{id}/executions:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: submitExecution
+      summary: Queue a sandbox command
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExecutionRequest'}
+            example:
+              argv:
+                - go
+                - test
+                - ./...
+              cwd: src
+              timeout_seconds: 300
+      responses:
+        '202':
+          description: Accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Execution'}
+              example:
+                id: exe_456
+                sandbox_id: sbx_123
+                status: queued
+                logs_url: /v1/projects/build/executions/exe_456/logs
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/executions/{id}:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getExecution
+      summary: Get execution status and confirmed outcome
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Execution'}
+              example:
+                id: exe_456
+                sandbox_id: sbx_123
+                status: failed
+                logs_url: /v1/projects/build/executions/exe_456/logs
+                exit_code: 1
+                reason: user_exit
+                log_status: complete
+                started_at: '2026-12-07T02:01:00Z'
+                finished_at: '2026-12-07T02:01:20Z'
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/executions/{id}/cancel:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: cancelExecution
+      summary: Request cancellation
+      description: Cancellation is requested asynchronously. The terminal state reflects confirmed execution
+        facts.
+      responses:
+        '202':
+          description: Accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Execution'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/executions/{id}/logs:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getExecutionLogs
+      summary: Read or follow execution logs
+      description: Accept application/json for a cursor page or text/event-stream for a live feed. Each
+        SSE id is the sequence and each data payload is a JSON LogEvent. Heartbeat comments carry no sequence.
+        Reconnect with Last-Event-ID to replay subsequent committed events. An end marker reports final
+        log completeness and closes the stream; clients stop reconnecting after receiving it.
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/LastEventID'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LogEventPage'}
+              example:
+                items:
+                  - sequence: 1
+                    stream: stdout
+                    data_base64: b2sK
+                next_cursor: log_page_1
+            text/event-stream:
+              schema:
+                type: string
+              example: |+
+                id: 1
+                data: {"sequence":1,"stream":"stdout","data_base64":"b2sK"}
+
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/sandboxes/{id}/exports:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: exportWorkspace
+      summary: Queue a workspace export
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExportRequest'}
+            example:
+              path: program
+              kind: file
+      responses:
+        '202':
+          description: Accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+              example:
+                id: op_456
+                sandbox_id: sbx_123
+                kind: export
+                status: queued
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/operations/{id}:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getOperation
+      summary: Get import or export state
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+              example:
+                id: op_456
+                sandbox_id: sbx_123
+                kind: export
+                status: succeeded
+                artifact_id: art_123
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/artifacts/{id}:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getArtifact
+      summary: Get artifact metadata
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Artifact'}
+              example:
+                id: art_123
+                kind: file
+                size_bytes: 0
+                sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                expires_at: '2026-12-14T03:00:00Z'
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/artifacts/{id}/content:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: id
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: downloadArtifact
+      summary: Download artifact content
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              example: attachment; filename="program"
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/usage:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getUsage
+      summary: Get project usage
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Usage'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/projects/{projectID}/audit-events:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: listAuditEvents
+      summary: List authorized project audit events
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditEventPage'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/projects:
+    get:
+      operationId: listProjects
+      summary: List projects
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectPage'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+    post:
+      operationId: createProject
+      summary: Create a project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProjectRequest'}
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/projects/{projectID}/members:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: listProjectMembers
+      summary: List project members
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MemberPage'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/projects/{projectID}/members/{principalID}:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: principalID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    put:
+      operationId: setProjectMember
+      summary: Set a project role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MemberRequest'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Member'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+    delete:
+      operationId: removeProjectMember
+      summary: Remove a project member
+      responses:
+        '204':
+          description: Success.
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/projects/{projectID}/tokens:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: listProjectTokens
+      summary: List project service token metadata
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TokenPage'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+    post:
+      operationId: issueProjectToken
+      summary: Issue a project service token
+      description: The response contains the token secret. Subsequent metadata reads omit it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TokenRequest'}
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedToken'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/projects/{projectID}/tokens/{tokenID}:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+      - name: tokenID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    delete:
+      operationId: revokeProjectToken
+      summary: Revoke a project service token
+      responses:
+        '204':
+          description: Success.
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/template-versions/{versionID}/approval:
+    parameters:
+      - name: versionID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    put:
+      operationId: setTemplateApproval
+      summary: Set template approval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TemplateApproval'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TemplateVersion'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/projects/{projectID}/quota:
+    parameters:
+      - name: projectID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    get:
+      operationId: getProjectQuota
+      summary: Get project quota
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Quota'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+    put:
+      operationId: setProjectQuota
+      summary: Set project quota
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Quota'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Quota'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/admin/workers/{workerID}/drain:
+    parameters:
+      - name: workerID
+        in: path
+        schema:
+          type: string
+          minLength: 1
+        required: true
+    post:
+      operationId: drainWorker
+      summary: Request worker drain
+      responses:
+        '202':
+          description: Accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerDrain'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+components:
+  securitySchemes:
+    Bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - invalid_request
+        - unauthenticated
+        - permission_denied
+        - not_found
+        - state_conflict
+        - idempotency_conflict
+        - resource_expired
+        - body_too_large
+        - unsupported_media_type
+        - workspace_error
+        - integrity_mismatch
+        - quota_exceeded
+        - internal_error
+        - service_unavailable
+    Error:
+      type: object
+      properties:
+        code: {$ref: '#/components/schemas/ErrorCode'}
+        request_id:
+          type: string
+          minLength: 1
+        message:
+          type: string
+          minLength: 1
+      required:
+        - code
+        - request_id
+        - message
+    SandboxState:
+      type: string
+      enum:
+        - creating
+        - ready
+        - failed
+        - lost
+        - deleting
+        - deleted
+    SandboxCreate:
+      type: object
+      properties:
+        template_version_id:
+          type: string
+          minLength: 1
+        resource_profile:
+          type: string
+          minLength: 1
+        ttl_seconds:
+          type: integer
+          minimum: 1
+      required:
+        - template_version_id
+    SandboxRenew:
+      type: object
+      properties:
+        ttl_seconds:
+          type: integer
+          minimum: 1
+      required:
+        - ttl_seconds
+    Sandbox:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        template_version_id:
+          type: string
+          minLength: 1
+        status: {$ref: '#/components/schemas/SandboxState'}
+        expires_at:
+          type: string
+          format: date-time
+        cleanup_status:
+          type: string
+          enum:
+            - pending
+            - running
+            - complete
+            - failed
+        reason:
+          type: string
+          minLength: 1
+      required:
+        - id
+        - template_version_id
+        - status
+        - cleanup_status
+        - expires_at
+    TemplateVersion:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        version:
+          type: string
+          minLength: 1
+        resource_profiles:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                minLength: 1
+              cpu_millicores:
+                type: integer
+                minimum: 1
+              memory_bytes:
+                type: integer
+                minimum: 1
+              workspace_bytes:
+                type: integer
+                minimum: 1
+              workspace_inodes:
+                type: integer
+                minimum: 1
+            required:
+              - name
+              - cpu_millicores
+              - memory_bytes
+              - workspace_bytes
+              - workspace_inodes
+      required:
+        - id
+        - name
+        - version
+        - resource_profiles
+    ExecutionRequest:
+      type: object
+      properties:
+        argv:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          prefixItems:
+            - type: string
+              minLength: 1
+        cwd:
+          type: string
+          minLength: 1
+          description: Path relative to /workspace. Absolute paths and parent traversal are rejected.
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        timeout_seconds:
+          type: integer
+          minimum: 1
+      required:
+        - argv
+    Execution:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        sandbox_id:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+            - queued
+            - starting
+            - running
+            - succeeded
+            - failed
+            - timed_out
+            - canceled
+            - interrupted
+        logs_url:
+          type: string
+          format: uri-reference
+        cancel_requested:
+          type: boolean
+        exit_code:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+          enum:
+            - user_exit
+            - platform_error
+            - workspace_error
+            - timeout
+            - canceled
+            - result_unknown
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        log_status:
+          type: string
+          enum:
+            - pending
+            - complete
+            - truncated
+            - interrupted
+      required:
+        - id
+        - sandbox_id
+        - status
+        - logs_url
+      allOf:
+        - if:
+            type: object
+            properties:
+              status:
+                type: string
+                enum:
+                  - succeeded
+                  - failed
+                  - timed_out
+                  - canceled
+                  - interrupted
+            required:
+              - status
+          then:
+            required:
+              - finished_at
+              - log_status
+        - if:
+            type: object
+            properties:
+              status:
+                type: string
+                enum:
+                  - failed
+                  - timed_out
+                  - canceled
+                  - interrupted
+            required:
+              - status
+          then:
+            required:
+              - reason
+        - if:
+            type: object
+            properties:
+              reason:
+                type: string
+                enum:
+                  - user_exit
+            required:
+              - reason
+          then:
+            properties:
+              status:
+                type: string
+                enum:
+                  - failed
+              exit_code:
+                type: integer
+                minimum: 1
+            required:
+              - exit_code
+              - started_at
+        - if:
+            type: object
+            properties:
+              status:
+                type: string
+                enum:
+                  - succeeded
+            required:
+              - status
+          then:
+            properties:
+              exit_code:
+                const: 0
+            required:
+              - exit_code
+              - started_at
+      description: Terminal records report finished_at and the current log status. started_at is present
+        when the start time is known. exit_code is present when a user process exit code is confirmed.
+    UploadRequest:
+      type: object
+      properties:
+        path:
+          type: string
+          minLength: 1
+          description: Path relative to /workspace. Absolute paths and parent traversal are rejected.
+        kind:
+          type: string
+          enum:
+            - file
+            - archive
+          description: A file is transferred as raw bytes. An archive is an uncompressed POSIX tar stream
+            containing only regular files and directories with relative entry names.
+        size_bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Lowercase hexadecimal SHA-256 digest.
+      required:
+        - path
+        - kind
+        - size_bytes
+        - sha256
+    Upload:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+            - reserved
+            - received
+            - completed
+            - expired
+        expires_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - status
+        - expires_at
+    ExportRequest:
+      type: object
+      properties:
+        path:
+          type: string
+          minLength: 1
+          description: Path relative to /workspace. Absolute paths and parent traversal are rejected.
+        kind:
+          type: string
+          enum:
+            - file
+            - archive
+          description: A file is transferred as raw bytes. An archive is an uncompressed POSIX tar stream
+            containing only regular files and directories with relative entry names.
+      required:
+        - path
+        - kind
+    Operation:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        sandbox_id:
+          type: string
+          minLength: 1
+        kind:
+          type: string
+          enum:
+            - import
+            - export
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - succeeded
+            - failed
+            - canceled
+            - interrupted
+        artifact_id:
+          type: string
+          minLength: 1
+        error: {$ref: '#/components/schemas/Error'}
+      required:
+        - id
+        - sandbox_id
+        - kind
+        - status
+      if:
+        type: object
+        properties:
+          kind:
+            type: string
+            enum:
+              - export
+          status:
+            type: string
+            enum:
+              - succeeded
+        required:
+          - kind
+          - status
+      then:
+        required:
+          - artifact_id
+    Artifact:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        kind:
+          type: string
+          enum:
+            - file
+            - archive
+          description: A file is transferred as raw bytes. An archive is an uncompressed POSIX tar stream
+            containing only regular files and directories with relative entry names.
+        size_bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Lowercase hexadecimal SHA-256 digest.
+        expires_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - kind
+        - size_bytes
+        - sha256
+        - expires_at
+    LogEvent:
+      oneOf:
+        - type: object
+          properties:
+            sequence:
+              type: integer
+              minimum: 1
+            stream:
+              type: string
+              enum:
+                - stdout
+                - stderr
+            data_base64:
+              type: string
+              contentEncoding: base64
+          required:
+            - sequence
+            - stream
+            - data_base64
+        - type: object
+          properties:
+            sequence:
+              type: integer
+              minimum: 1
+            marker:
+              type: string
+              enum:
+                - truncated
+                - interrupted
+            reason:
+              type: string
+              enum:
+                - output_limit
+                - retention_gap
+                - storage_unavailable
+                - worker_lost
+          required:
+            - sequence
+            - marker
+            - reason
+        - type: object
+          properties:
+            sequence:
+              type: integer
+              minimum: 1
+            marker:
+              type: string
+              enum:
+                - end
+            log_status:
+              type: string
+              enum:
+                - complete
+                - truncated
+                - interrupted
+          required:
+            - sequence
+            - marker
+            - log_status
+    Usage:
+      type: object
+      properties:
+        sandboxes:
+          type: integer
+          minimum: 0
+        active_executions:
+          type: integer
+          minimum: 0
+        queued_operations:
+          type: integer
+          minimum: 0
+        workspace_bytes:
+          type: integer
+          minimum: 0
+        object_bytes:
+          type: integer
+          minimum: 0
+      required:
+        - sandboxes
+        - active_executions
+        - queued_operations
+        - workspace_bytes
+        - object_bytes
+    AuditEvent:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        actor_id:
+          type: string
+          minLength: 1
+        action:
+          type: string
+          minLength: 1
+        resource_id:
+          type: string
+          minLength: 1
+        occurred_at:
+          type: string
+          format: date-time
+        outcome:
+          type: string
+          enum:
+            - succeeded
+            - failed
+            - denied
+        request_id:
+          type: string
+          minLength: 1
+      required:
+        - id
+        - actor_id
+        - action
+        - resource_id
+        - occurred_at
+        - outcome
+        - request_id
+    ProjectRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+      required:
+        - name
+    Project:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+      required:
+        - id
+        - name
+    MemberRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          enum:
+            - member
+            - admin
+            - owner
+      required:
+        - role
+    Member:
+      type: object
+      properties:
+        principal_id:
+          type: string
+          minLength: 1
+        role:
+          type: string
+          enum:
+            - member
+            - admin
+            - owner
+      required:
+        - principal_id
+        - role
+    TokenRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        scopes:
+          type: array
+          items:
+            type: string
+            enum:
+              - execution
+              - files
+              - artifacts:read
+              - audit:read
+          minItems: 1
+          uniqueItems: true
+        expires_at:
+          type: string
+          format: date-time
+      required:
+        - name
+        - scopes
+        - expires_at
+    Token:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        scopes:
+          type: array
+          items:
+            type: string
+            enum:
+              - execution
+              - files
+              - artifacts:read
+              - audit:read
+          minItems: 1
+          uniqueItems: true
+        expires_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - scopes
+        - expires_at
+    IssuedToken:
+      allOf:
+        - {$ref: '#/components/schemas/Token'}
+        - type: object
+          properties:
+            token:
+              type: string
+              minLength: 1
+          required:
+            - token
+    TemplateApproval:
+      type: object
+      properties:
+        approved:
+          type: boolean
+      required:
+        - approved
+    Quota:
+      type: object
+      properties:
+        max_sandboxes:
+          type: integer
+          minimum: 0
+        max_active_executions:
+          type: integer
+          minimum: 0
+        max_queued_operations:
+          type: integer
+          minimum: 0
+        max_workspace_bytes:
+          type: integer
+          minimum: 0
+        max_object_bytes:
+          type: integer
+          minimum: 0
+    WorkerDrain:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+            - draining
+            - drained
+      required:
+        - id
+        - status
+    TemplateVersionPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/TemplateVersion'}
+        next_cursor:
+          type: string
+          description: Omitted on the final page.
+      required:
+        - items
+    SandboxPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Sandbox'}
+        next_cursor:
+          type: string
+          description: Omitted on the final page.
+      required:
+        - items
+    LogEventPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/LogEvent'}
+        next_cursor:
+          type: string
+          description: Omitted on the final page.
+      required:
+        - items
+    AuditEventPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AuditEvent'}
+        next_cursor:
+          type: string
+          description: Omitted on the final page.
+      required:
+        - items
+    ProjectPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Project'}
+        next_cursor:
+          type: string
+          description: Omitted on the final page.
+      required:
+        - items
+    MemberPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Member'}
+        next_cursor:
+          type: string
+          description: Omitted on the final page.
+      required:
+        - items
+    TokenPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Token'}
+        next_cursor:
+          type: string
+          description: Omitted on the final page.
+      required:
+        - items
+  responses:
+    Error400:
+      description: Invalid request syntax or parameters.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - invalid_request
+          examples:
+            invalid_request:
+              value:
+                code: invalid_request
+                request_id: req_123
+                message: Invalid request syntax or parameters.
+    Error401:
+      description: Authentication is missing, expired or invalid.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - unauthenticated
+          examples:
+            unauthenticated:
+              value:
+                code: unauthenticated
+                request_id: req_123
+                message: Authentication is missing, expired or invalid.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: Bearer
+    Error403:
+      description: The authenticated principal lacks permission for this action.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - permission_denied
+          examples:
+            permission_denied:
+              value:
+                code: permission_denied
+                request_id: req_123
+                message: The authenticated principal lacks permission for this action.
+    Error404:
+      description: The resource is absent or outside the caller's authorized project.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - not_found
+          examples:
+            not_found:
+              value:
+                code: not_found
+                request_id: req_123
+                message: The resource is absent or outside the caller's authorized project.
+    Error409:
+      description: The resource state prevents this action. The idempotency key is already bound to different
+        input.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - state_conflict
+                      - idempotency_conflict
+          examples:
+            state_conflict:
+              value:
+                code: state_conflict
+                request_id: req_123
+                message: The resource state prevents this action.
+            idempotency_conflict:
+              value:
+                code: idempotency_conflict
+                request_id: req_123
+                message: The idempotency key is already bound to different input.
+    Error410:
+      description: An authorized resource has expired.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - resource_expired
+          examples:
+            resource_expired:
+              value:
+                code: resource_expired
+                request_id: req_123
+                message: An authorized resource has expired.
+    Error413:
+      description: The request exceeds the applicable byte limit.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - body_too_large
+          examples:
+            body_too_large:
+              value:
+                code: body_too_large
+                request_id: req_123
+                message: The request exceeds the applicable byte limit.
+    Error415:
+      description: The request media type is unsupported.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - unsupported_media_type
+          examples:
+            unsupported_media_type:
+              value:
+                code: unsupported_media_type
+                request_id: req_123
+                message: The request media type is unsupported.
+    Error422:
+      description: The workspace input violates file or path rules. The payload does not match its declared
+        length or SHA-256 digest.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - workspace_error
+                      - integrity_mismatch
+          examples:
+            workspace_error:
+              value:
+                code: workspace_error
+                request_id: req_123
+                message: The workspace input violates file or path rules.
+            integrity_mismatch:
+              value:
+                code: integrity_mismatch
+                request_id: req_123
+                message: The payload does not match its declared length or SHA-256 digest.
+    Error429:
+      description: A project quota prevents accepting this request.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - quota_exceeded
+          examples:
+            quota_exceeded:
+              value:
+                code: quota_exceeded
+                request_id: req_123
+                message: A project quota prevents accepting this request.
+      headers:
+        Retry-After:
+          description: Suggested retry delay in seconds.
+          schema:
+            type: integer
+            minimum: 0
+    Error500:
+      description: The platform encountered an unexpected error.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - internal_error
+          examples:
+            internal_error:
+              value:
+                code: internal_error
+                request_id: req_123
+                message: The platform encountered an unexpected error.
+    Error503:
+      description: The platform temporarily cannot accept the request.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - service_unavailable
+          examples:
+            service_unavailable:
+              value:
+                code: service_unavailable
+                request_id: req_123
+                message: The platform temporarily cannot accept the request.
+      headers:
+        Retry-After:
+          description: Suggested retry delay in seconds.
+          schema:
+            type: integer
+            minimum: 0
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema:
+        type: string
+        minLength: 1
+      description: Within a project, replay the same request with this key to retrieve the same result
+        within the retention period. Reuse with different input returns 409.
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+        minLength: 1
+      description: Opaque cursor from the preceding page.
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+      description: Maximum number of entries to return.
+    LastEventID:
+      name: Last-Event-ID
+      in: header
+      schema:
+        type: string
+        pattern: ^[0-9]+$
+      description: Last received SSE sequence. Replay begins after this sequence.
