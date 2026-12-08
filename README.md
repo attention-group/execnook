@@ -53,3 +53,9 @@ psql -X -d execnook -f migrations/0001_initial.sql
 ```sh
 go test ./...
 ```
+
+在已应用初始迁移的临时 PostgreSQL 数据库上运行沙盒状态集成测试。测试会写入样例数据，并检查并发事务、过期版本和取消状态。
+
+```sh
+EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go test -count=1 -run '^TestCompareAndSetSandboxStatePostgres$' ./internal/postgres
+```
