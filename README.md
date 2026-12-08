@@ -34,7 +34,19 @@ go run ./cmd/sandboxd doctor -socket /var/run/docker.sock
 
 `doctor` 是只读预检，分别报告 socket、Docker Engine、节点系统和运行时的检查结果。检查失败时返回非零退出码，并给出处理提示。
 
+省略 `-socket` 时，`doctor` 使用 `DOCKER_HOST` 指定的本地 Unix socket，未设置时使用 `/var/run/docker.sock`。`-timeout` 为每次 Docker Engine 请求设置超时时间，默认 `5s`。
+
 当前容器配置固定使用 `runsc`，禁用网络，以非 root 用户和只读根文件系统运行。容器能否实际启动、资源限额是否生效，需要在目标节点另行验证。
+
+## 初始化 PostgreSQL
+
+使用 PostgreSQL 和自带的 `psql` 客户端，将初始迁移应用到已创建的 ExecNook 数据库。将 `execnook` 替换为目标库名，使用有建表权限的账号连接。
+
+```sh
+psql -X -d execnook -f migrations/0001_initial.sql
+```
+
+迁移在事务中创建项目、模板版本和沙盒表，并记录已应用的版本，可对同一数据库重复执行。当前 API 启动时不会读取这些表。
 
 ## 运行测试
 
