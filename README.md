@@ -40,13 +40,14 @@ go run ./cmd/sandboxd doctor -socket /var/run/docker.sock
 
 ## 初始化 PostgreSQL
 
-使用 PostgreSQL 和自带的 `psql` 客户端，将初始迁移应用到已创建的 ExecNook 数据库。将 `execnook` 替换为目标库名，使用有建表权限的账号连接。
+使用 PostgreSQL 和自带的 `psql` 客户端，按顺序将迁移应用到已创建的 ExecNook 数据库。将 `execnook` 替换为目标库名，使用有建表权限的账号连接。
 
 ```sh
 psql -X -d execnook -f migrations/0001_initial.sql
+psql -X -d execnook -f migrations/0002_project_members.sql
 ```
 
-迁移在事务中创建项目、模板版本和沙盒表，并记录已应用的版本，可对同一数据库重复执行。当前 API 启动时不会读取这些表。
+迁移在事务中创建项目、模板版本和沙盒表，以及项目成员表，并记录已应用的版本，可对同一数据库重复执行。当前 API 启动时不会读取这些表。
 
 ## 运行测试
 
@@ -54,8 +55,8 @@ psql -X -d execnook -f migrations/0001_initial.sql
 go test ./...
 ```
 
-在已应用初始迁移的临时 PostgreSQL 数据库上运行沙盒状态集成测试。测试会写入样例数据，并检查并发事务、过期版本和取消状态。
+在已应用上述迁移的临时 PostgreSQL 数据库上运行集成测试。测试会写入样例数据，覆盖沙盒状态并发更新及项目成员权限隔离。
 
 ```sh
-EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go test -count=1 -run '^TestCompareAndSetSandboxStatePostgres$' ./internal/postgres
+EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go test -count=1 ./internal/postgres
 ```
