@@ -181,7 +181,11 @@ func TestReconcileNeverRerunsUnknownContainer(t *testing.T) {
 	if _, err := store.Load(row.Name()); !errors.Is(err, ErrNoDeadline) {
 		t.Errorf("reconciliation invented a record: %v", err)
 	}
-	if _, err := starter.Start(context.Background(), StartRequest{Deadline: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC), Container: execRequest()}); err != nil {
+	// The deadline is relative to the wall clock on purpose: this assertion is
+	// about reconciliation not blocking a fresh attempt, so it must stay true
+	// no matter when the suite runs. A calendar literal here would silently
+	// become "already passed" and break the build on that date.
+	if _, err := starter.Start(context.Background(), StartRequest{Deadline: time.Now().UTC().Add(time.Hour), Container: execRequest()}); err != nil {
 		t.Fatalf("starter should still work for a new attempt: %v", err)
 	}
 }
