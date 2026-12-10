@@ -156,6 +156,54 @@ func TestPreflightRejectsNonAmd64Node(t *testing.T) {
 	}
 }
 
+func TestPreflightAcceptsEngineMachineTypeSpellings(t *testing.T) {
+	// Docker answers /info with the machine type it reads from the node, so an
+	// amd64 node reports "x86_64" rather than Go's "amd64". Both spellings name
+	// the same required baseline and must be accepted; a real node was rejected
+	// before this was normalised.
+	for _, arch := range []string{"amd64", "x86_64", "X86_64", " amd64 "} {
+		arch := arch
+		t.Run(arch, func(t *testing.T) {
+			body := engineBody(t, func(info map[string]any) { info["Architecture"] = arch })
+			socket := stubEngine(t, infoHandler(http.StatusOK, body))
+
+			report, err := runPreflight(t, Options{SocketPath: socket})
+			if err != nil {
+				t.Fatalf("architecture %q rejected: %v", arch, err)
+			}
+			if !report.OK() {
+				t.Fatalf("architecture %q did not satisfy preflight: %s", arch, report.String())
+			}
+			// The raw engine value is still recorded verbatim as an observed fact.
+			if report.Architecture != arch {
+				t.Fatalf("recorded architecture = %q, want the raw %q", report.Architecture, arch)
+			}
+		})
+	}
+}
+
+func TestPreflightRejectsForeignMachineTypes(t *testing.T) {
+	for _, arch := range []string{"aarch64", "arm64", "armv7l", "i686", "riscv64", ""} {
+		arch := arch
+		t.Run(arch, func(t *testing.T) {
+			body := engineBody(t, func(info map[string]any) { info["Architecture"] = arch })
+			socket := stubEngine(t, infoHandler(http.StatusOK, body))
+
+			report, err := runPreflight(t, Options{SocketPath: socket})
+			if err == nil {
+				t.Fatalf("preflight accepted architecture %q", arch)
+			}
+			osCheck := checkByName(t, report, CheckOS)
+			if osCheck.Satisfied() {
+				t.Fatalf("os check passed for architecture %q", arch)
+			}
+			if osCheck.Remedy == "" {
+				t.Fatalf("os check for %q has no remedy: %+v", arch, osCheck)
+			}
+		})
+	}
+}
+
 func TestPreflightRejectsEngineWithoutRunsc(t *testing.T) {
 	body := engineBody(t, func(info map[string]any) {
 		info["Runtimes"] = map[string]any{"runc": map[string]any{"path": "runc"}}

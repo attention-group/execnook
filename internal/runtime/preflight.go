@@ -28,6 +28,38 @@ const RequiredOS = "linux"
 // RequiredArchitecture is the node architecture the runtime baseline targets.
 const RequiredArchitecture = "amd64"
 
+// architectureAliases maps the spellings a Docker Engine may report to the
+// names the preflight compares with. The engine reports the machine type it
+// reads from the node (uname), so an amd64 node answers "x86_64" while the
+// baseline above is named the way Go names it. Comparing the raw string would
+// reject every real node.
+var architectureAliases = map[string]string{
+	"amd64":   "amd64",
+	"x86_64":  "amd64",
+	"x86-64":  "amd64",
+	"arm64":   "arm64",
+	"aarch64": "arm64",
+	"armv7l":  "arm",
+	"armv6l":  "arm",
+	"386":     "386",
+	"i386":    "386",
+	"i686":    "386",
+	"ppc64le": "ppc64le",
+	"s390x":   "s390x",
+	"riscv64": "riscv64",
+}
+
+// normalizeArchitecture maps an engine-reported machine type onto the name the
+// preflight compares with. An unknown value is returned trimmed and lower-cased
+// so the failure detail still shows what the engine actually said.
+func normalizeArchitecture(arch string) string {
+	normalized := strings.ToLower(strings.TrimSpace(arch))
+	if canonical, ok := architectureAliases[normalized]; ok {
+		return canonical
+	}
+	return normalized
+}
+
 // Check status values. A check is OK, failed, or unknown when a prerequisite
 // failed first so the requirement could not be evaluated. Only OK satisfies a
 // requirement.
@@ -213,7 +245,7 @@ func checkOS(info *engineInfo) Check {
 		check.Status = StatusFailed
 		check.Remedy = remedyOS
 		check.Detail = "engine reports " + observed + ", want " + RequiredOS + "/" + RequiredArchitecture
-	case info.Architecture != RequiredArchitecture:
+	case normalizeArchitecture(info.Architecture) != RequiredArchitecture:
 		check.Status = StatusFailed
 		check.Remedy = remedyOS
 		check.Detail = "engine reports " + observed + ", want " + RequiredOS + "/" + RequiredArchitecture
