@@ -45,9 +45,10 @@ go run ./cmd/sandboxd doctor -socket /var/run/docker.sock
 ```sh
 psql -X -d execnook -f migrations/0001_initial.sql
 psql -X -d execnook -f migrations/0002_project_members.sql
+psql -X -d execnook -f migrations/0003_project_service_tokens.sql
 ```
 
-迁移在事务中创建项目、模板版本和沙盒表，以及项目成员表，并记录已应用的版本，可对同一数据库重复执行。当前 API 启动时不会读取这些表。
+迁移在事务中创建项目、模板版本和沙盒表，以及项目成员和服务令牌表，并记录已应用的版本，可对同一数据库重复执行。当前 API 启动时不会读取这些表。
 
 ## 运行测试
 
@@ -55,7 +56,7 @@ psql -X -d execnook -f migrations/0002_project_members.sql
 go test ./...
 ```
 
-在已应用上述迁移的临时 PostgreSQL 数据库上运行集成测试。测试会写入样例数据，覆盖沙盒状态并发更新及项目成员权限隔离。
+在已应用上述迁移的临时 PostgreSQL 数据库上运行集成测试。测试会写入样例数据，覆盖沙盒状态并发更新、项目成员权限隔离和服务令牌的项目归属、作用域、摘要存储、过期及吊销。
 
 ```sh
 EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go test -count=1 ./internal/postgres
