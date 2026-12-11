@@ -82,6 +82,19 @@ func (p RetryPolicy) backoff(retry int) time.Duration {
 	return delay
 }
 
+// NewLifecycleForNode builds a Lifecycle for a node's own engine, resolving the
+// socket the same way the preflight does: an explicit path, then DOCKER_HOST
+// when it names a unix endpoint, then the default socket. A remote engine is
+// rejected here rather than dialled, because the node-side processes only ever
+// talk to the engine on their own machine.
+func NewLifecycleForNode(opts Options) (*Lifecycle, error) {
+	path, err := resolveSocket(opts.SocketPath)
+	if err != nil {
+		return nil, err
+	}
+	return NewLifecycle(path, opts.timeout()), nil
+}
+
 // NewLifecycle builds a Lifecycle for the given local unix socket.
 func NewLifecycle(socketPath string, timeout time.Duration) *Lifecycle {
 	if timeout <= 0 {
