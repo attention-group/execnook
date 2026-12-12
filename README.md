@@ -38,6 +38,28 @@ go run ./cmd/sandboxd doctor -socket /var/run/docker.sock
 
 当前容器配置固定使用 `runsc`，禁用网络，以非 root 用户和只读根文件系统运行。容器能否实际启动、资源限额是否生效，需要在目标节点另行验证。
 
+## 验证工作节点容器生命周期
+
+在配置好 Docker Engine 和 `runsc` 的 Linux amd64 节点上，准备一个可写的工作区目录。该目录须位于 Docker Engine 所在节点，供测试绑定挂载。镜像须已存在于节点上。默认使用 `alpine:3.20`，也可通过 `EXECNOOK_NODE_IMAGE` 指定镜像。
+
+```sh
+EXECNOOK_NODE_SOCKET=/var/run/docker.sock \
+EXECNOOK_NODE_WORKSPACE=/srv/execnook-workspaces \
+go test -count=1 -run TestNode -v ./internal/runtime/
+```
+
+测试检查节点预检、容器退出码、停止与回收，以及容器进程是否实际使用 gVisor。未设置 socket 或工作区变量时会跳过这些测试。
+
+## 回收超过截止时间的容器
+
+在配置好 Docker 与 `runsc` 的节点上，使用与 Worker 相同的节点 ID 和截止记录目录。执行一次扫描会尝试结束已到期的本节点容器，并报告收集到的退出码。扫描默认执行一次。发生错误或有容器无法确认已结束时，命令返回非零退出码。
+
+```sh
+go run ./cmd/sandboxd reaper -state-dir /srv/execnook/deadlines -node worker-01
+```
+
+用 `-interval 30s` 设置定期扫描，`-grace` 控制停止后的宽限时间，默认 `5s`，`-timeout` 控制单次 Docker Engine 请求时限，默认 `30s`。省略 `-socket` 时使用 `DOCKER_HOST` 或默认 Unix socket。
+
 ## 初始化 PostgreSQL
 
 使用 PostgreSQL 和自带的 `psql` 客户端，按顺序将迁移应用到已创建的 ExecNook 数据库。将 `execnook` 替换为目标库名，使用有建表权限的账号连接。
