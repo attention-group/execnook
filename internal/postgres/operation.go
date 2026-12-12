@@ -19,6 +19,18 @@ const (
 	OperationInterrupted OperationResult = "interrupted"
 )
 
+// QueuedOperationQuota is the project quota resource charged on submission.
+const QueuedOperationQuota = "queued_operations"
+
+// QueueOperationWithQuota reserves a queue slot and queues the operation in
+// the submission transaction. Roll back the transaction on any error.
+func QueueOperationWithQuota(ctx context.Context, tx *sql.Tx, projectID, sandboxID, id, kind string) (int64, error) {
+	if err := ReserveProjectQuota(ctx, tx, projectID, QueuedOperationQuota, id, 1); err != nil {
+		return 0, err
+	}
+	return QueueOperation(ctx, tx, projectID, sandboxID, id, kind)
+}
+
 // QueueOperation assigns the next per-sandbox sequence and inserts the
 // operation in the same statement. Call with the submission transaction
 // when the request also reserves quota or records idempotency.
