@@ -61,6 +61,15 @@ go test -count=1 -run '^TestNodeXFS' -v ./internal/workspace/
 
 测试验证字节和 inode 限额、用量读数及重新打开分配器后保留项目 ID。可用 `EXECNOOK_XFS_STATE` 指定专用测试状态目录，默认使用测试临时目录。未设置测试卷或未以 root 运行时会跳过这些测试。
 
+在同一专用测试卷上验证工作区挂载、回收及孤立分配核对。回收测试需要 `mount` 和 `umount`，并要求测试进程能执行绑定挂载。沿用上面的 `EXECNOOK_XFS_STATE` 设置（如有）。
+
+```sh
+EXECNOOK_XFS_ROOT=/srv/execnook-workspaces-test \
+go test -count=1 -run '^TestNode(Reclaim|Reconcile)' -v ./internal/workspace/
+```
+
+这些用例检查挂载期间拒绝回收、解除挂载后释放配额、续做中断的清理，以及隔离未跟踪的目录。容器存活检查使用测试替身。
+
 ## 回收超过截止时间的容器
 
 在配置好 Docker 与 `runsc` 的节点上，使用与 Worker 相同的节点 ID 和截止记录目录。执行一次扫描会尝试结束已到期的本节点容器，并报告收集到的退出码。扫描默认执行一次。发生错误或有容器无法确认已结束时，命令返回非零退出码。
