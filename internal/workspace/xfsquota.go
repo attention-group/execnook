@@ -116,9 +116,17 @@ func validateProjectID(projectID uint32) error {
 
 // run executes one xfs_quota script against the volume.
 func (x *XFSQuota) run(ctx context.Context, script string) error {
+	_, err := x.runOutput(ctx, script)
+	return err
+}
+
+// runOutput executes one script and returns what it printed. The report is read
+// this way: its table is the volume's own answer, and a caller that only saw the
+// exit status would have to ask again.
+func (x *XFSQuota) runOutput(ctx context.Context, script string) (string, error) {
 	mount := x.Mount
 	if mount == "" {
-		return errors.New("workspace: the quota runner has no volume")
+		return "", errors.New("workspace: the quota runner has no volume")
 	}
 	binary := x.Binary
 	if binary == "" {
@@ -132,14 +140,15 @@ func (x *XFSQuota) run(ctx context.Context, script string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, binary, "-x", "-c", script, mount)
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
-			return fmt.Errorf("workspace: xfs_quota %q failed: %w", script, err)
+			return "", fmt.Errorf("workspace: xfs_quota %q failed: %w", script, err)
 		}
-		return fmt.Errorf("workspace: xfs_quota %q failed: %w: %s", script, err, message)
+		return "", fmt.Errorf("workspace: xfs_quota %q failed: %w: %s", script, err, message)
 	}
-	return nil
+	return stdout.String(), nil
 }

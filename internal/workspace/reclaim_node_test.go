@@ -71,10 +71,13 @@ func (n xfsNode) projectReleased(t *testing.T, projectID uint32) bool {
 	if err != nil {
 		t.Fatalf("xfs_quota report: %v: %s", err, strings.TrimSpace(string(out)))
 	}
+	// xfs_quota prefixes a numeric project with "#" when the volume's report is
+	// name-aware, so the comparison strips it: matching the bare number would
+	// never find the row and would report every project as released.
 	want := fmt.Sprintf("%d", projectID)
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) > 0 && fields[0] == want {
+		if len(fields) > 0 && strings.TrimPrefix(fields[0], "#") == want {
 			return false
 		}
 	}
