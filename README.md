@@ -50,6 +50,17 @@ go test -count=1 -run TestNode -v ./internal/runtime/
 
 测试检查节点预检、容器退出码、停止与回收，以及容器进程是否实际使用 gVisor。未设置 socket 或工作区变量时会跳过这些测试。
 
+## 验证 XFS 工作区配额
+
+使用以 `prjquota` 挂载的专用 XFS 测试卷，并安装 `xfs_quota`。以 root 在仓库目录运行测试，将 `EXECNOOK_XFS_ROOT` 指向该卷的绝对挂载路径。测试会创建工作区、写入数据直至触发配额，并清理测试目录及其限额。
+
+```sh
+EXECNOOK_XFS_ROOT=/srv/execnook-workspaces-test \
+go test -count=1 -run '^TestNodeXFS' -v ./internal/workspace/
+```
+
+测试验证字节和 inode 限额、用量读数及重新打开分配器后保留项目 ID。可用 `EXECNOOK_XFS_STATE` 指定专用测试状态目录，默认使用测试临时目录。未设置测试卷或未以 root 运行时会跳过这些测试。
+
 ## 回收超过截止时间的容器
 
 在配置好 Docker 与 `runsc` 的节点上，使用与 Worker 相同的节点 ID 和截止记录目录。执行一次扫描会尝试结束已到期的本节点容器，并报告收集到的退出码。扫描默认执行一次。发生错误或有容器无法确认已结束时，命令返回非零退出码。
