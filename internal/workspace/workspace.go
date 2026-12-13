@@ -10,9 +10,11 @@
 // project ID and sets the hard limits through xfs_quota, and it reports what
 // the volume currently accounts to the project.
 //
-// It deliberately does not delete a workspace. Teardown has to wait for a
-// confirmed container exit and an unmounted path (design §9), which is a
-// separate step with its own preconditions.
+// It deletes a workspace only through Reclaim, and only after the worker has
+// confirmed that no container of the sandbox is left and the node's mount table
+// no longer references the directory (design §9). Provisioning and teardown are
+// the two directions of the same allocation, and neither is safe to fold into
+// the other.
 //
 // The package talks to the volume through the QuotaRunner interface. On a node
 // that is the xfs_quota command; tests substitute a recording runner, so the

@@ -185,6 +185,34 @@ func (l *ledger) commit(sandboxID string, entry ledgerProject) error {
 	return nil
 }
 
+// forget removes an allocation and reads the file back to confirm the sandbox is
+// gone from it. Dropping the record is the first step that makes a retried
+// teardown look unreclaimable, so it is reported as done only when a fresh read
+// agrees: the next process trusts exactly this file.
+//
+// Forgetting an unknown sandbox is not an error. A teardown that was interrupted
+// after the record was removed has nothing left to do, and reporting "unknown"
+// there would turn a finished reclaim into a failure.
+func (l *ledger) forget(sandboxID string) error {
+	entry, existed := l.doc.Projects[sandboxID]
+	if !existed {
+		return nil
+	}
+	delete(l.doc.Projects, sandboxID)
+	if err := l.persist(); err != nil {
+		l.doc.Projects[sandboxID] = entry
+		return err
+	}
+	reloaded, err := loadDocument(l.path)
+	if err != nil {
+		return fmt.Errorf("workspace: the ledger is not readable after the release: %w", err)
+	}
+	if _, still := reloaded.Projects[sandboxID]; still {
+		return fmt.Errorf("workspace: the ledger still records sandbox %s after the release", sandboxID)
+	}
+	return nil
+}
+
 // persist replaces the ledger file and flushes both the file and the directory
 // entry, so the counter and the allocations survive a node crash.
 func (l *ledger) persist() error {
