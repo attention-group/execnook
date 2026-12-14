@@ -49,15 +49,31 @@ func QueueOperation(ctx context.Context, db sandboxStateQuerier, projectID, sand
 	return seq, err
 }
 
-// ClaimOperation reserves an identified queued operation and records its
-// first attempt. Expiry by itself does not make an operation eligible to run again.
+// ClaimOperation records the first attempt for an identified operation only
+// when it heads the sandbox queue. A busy sandbox or queue head conflicts.
+// Expiry by itself does not make an operation eligible to run again.
 func ClaimOperation(ctx context.Context, db sandboxStateQuerier, projectID, id, workerID string, expiresAt time.Time) (int64, error) {
 	var attempt int64
 	err := db.QueryRowContext(ctx, `
-		WITH locked AS MATERIALIZED (
-			SELECT project_id, id, attempt_version FROM sandbox_operations
-			WHERE project_id = $1 AND id = $2
-			FOR UPDATE
+		WITH locked_sandbox AS MATERIALIZED (
+			SELECT sandbox.project_id, sandbox.id
+			FROM sandboxes AS sandbox
+			JOIN sandbox_operations AS requested
+			  ON requested.project_id = sandbox.project_id AND requested.sandbox_id = sandbox.id
+			WHERE requested.project_id = $1 AND requested.id = $2
+			FOR UPDATE OF sandbox SKIP LOCKED
+		), locked AS MATERIALIZED (
+			SELECT head.project_id, head.id, head.attempt_version
+			FROM locked_sandbox AS sandbox
+			JOIN sandbox_operations AS head
+			  ON head.project_id = sandbox.project_id AND head.sandbox_id = sandbox.id
+			WHERE head.id = $2 AND head.result IS NULL
+			  AND NOT EXISTS (
+				SELECT 1 FROM sandbox_operations AS earlier
+				WHERE earlier.project_id = head.project_id AND earlier.sandbox_id = head.sandbox_id
+				  AND earlier.sequence < head.sequence AND earlier.result IS NULL
+			  )
+			FOR UPDATE OF head SKIP LOCKED
 		), claimed AS (
 			UPDATE sandbox_operations AS operation
 			SET attempt_version = operation.attempt_version + 1

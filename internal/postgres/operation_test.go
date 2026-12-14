@@ -109,7 +109,7 @@ func TestOperationLeasePostgres(t *testing.T) {
 	}
 }
 
-// Test real row contention. Exactly one worker may create the first attempt.
+// Test FIFO and workspace exclusivity under real PostgreSQL row contention.
 func TestOperationLeaseConcurrentClaimPostgres(t *testing.T) {
 	dsn := os.Getenv("EXECNOOK_TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -141,11 +141,34 @@ func TestOperationLeaseConcurrentClaimPostgres(t *testing.T) {
 	if _, err := QueueOperation(ctx, tx, project, "sandbox", "contested", "execute"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := QueueOperation(ctx, tx, project, "sandbox", "next", "execute"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	locked, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Rollback()
+	if _, err := locked.ExecContext(ctx, `
+		SELECT id FROM sandbox_operations WHERE project_id = $1 AND id = 'contested' FOR UPDATE
+	`, project); err != nil {
+		t.Fatal(err)
+	}
+	validUntil := time.Now().Add(time.Hour)
+	for _, id := range []string{"contested", "next"} {
+		if _, err := ClaimOperation(ctx, db, project, id, "worker", validUntil); !errors.Is(err, ErrOperationLeaseConflict) {
+			t.Fatalf("claim %s while queue head is locked: %v", id, err)
+		}
+	}
+	if err := locked.Rollback(); err != nil {
 		t.Fatal(err)
 	}
 	type outcome struct {
 		attempt int64
+		worker  string
 		err     error
 	}
 	start := make(chan struct{})
@@ -154,16 +177,18 @@ func TestOperationLeaseConcurrentClaimPostgres(t *testing.T) {
 		go func(worker string) {
 			<-start
 			attempt, err := ClaimOperation(ctx, db, project, "contested", worker, time.Now().Add(time.Hour))
-			outcomes <- outcome{attempt, err}
+			outcomes <- outcome{attempt, worker, err}
 		}(worker)
 	}
 	close(start)
 	var wins, conflicts int
+	var owner string
 	for range 2 {
 		got := <-outcomes
 		switch {
 		case got.attempt == 1 && got.err == nil:
 			wins++
+			owner = got.worker
 		case got.attempt == 0 && errors.Is(got.err, ErrOperationLeaseConflict):
 			conflicts++
 		default:
@@ -178,5 +203,14 @@ func TestOperationLeaseConcurrentClaimPostgres(t *testing.T) {
 		SELECT count(*) FROM operation_attempts WHERE project_id = $1 AND operation_id = 'contested'
 	`, project).Scan(&attempts); err != nil || attempts != 1 {
 		t.Fatalf("persisted attempts=%d err=%v", attempts, err)
+	}
+	if _, err := ClaimOperation(ctx, db, project, "next", "worker", validUntil); !errors.Is(err, ErrOperationLeaseConflict) {
+		t.Fatalf("claim while queue head is active: %v", err)
+	}
+	if err := FinishOperation(ctx, db, project, "contested", owner, 1, OperationSucceeded); err != nil {
+		t.Fatal(err)
+	}
+	if attempt, err := ClaimOperation(ctx, db, project, "next", "worker", validUntil); err != nil || attempt != 1 {
+		t.Fatalf("claim next after head finishes: attempt=%d err=%v", attempt, err)
 	}
 }

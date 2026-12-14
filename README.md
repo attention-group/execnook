@@ -105,3 +105,5 @@ go test ./...
 ```sh
 EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go test -count=1 ./internal/postgres
 ```
+
+操作队列集成测试还验证同一沙盒内按入队顺序领取。队首被锁定或已领取时，后续操作必须等到队首完成才能领取。
