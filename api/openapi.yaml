@@ -1063,6 +1063,146 @@ paths:
         '415': {$ref: '#/components/responses/Error415'}
         '500': {$ref: '#/components/responses/Error500'}
         '503': {$ref: '#/components/responses/Error503'}
+  /v1/workers/{workerID}/registration:
+    parameters:
+      - {$ref: '#/components/parameters/WorkerID'}
+    put:
+      operationId: registerWorker
+      summary: Register a worker instance
+      security:
+        - WorkerBearer: []
+      description: |
+        The node credential must be bound to workerID. The worker persists workerID and disk_id
+        across restarts and generates a fresh instance_id when its process starts.
+
+        The server creates a fenced session and a server-timed lease. Registration alone does not
+        make the worker eligible for new sandboxes. It must first report readiness through heartbeat.
+
+        Repeating the same registration for an active instance returns its current session and lease
+        without extending it. A different instance cannot replace a live session. After the previous
+        lease expires, a fresh instance may register with the same disk identity, start reconciliation,
+        and obtain a new session. A different disk requires operator reconciliation. Registration
+        never clears the control plane's drain state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WorkerRegistration'}
+            example:
+              disk_id: xfs-volume-01
+              instance_id: '9f6ee009-99a3-4ef8-a255-55a3844d5732'
+      responses:
+        '200':
+          description: Active registration replayed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerLease'}
+        '201':
+          description: New worker session granted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerLease'}
+              example:
+                worker_id: worker-01
+                session_id: '29676275-060e-41ac-9ab9-a7af184ed17b'
+                server_time: '2026-12-15T09:00:15Z'
+                lease_expires_at: '2026-12-15T09:01:00Z'
+                heartbeat_interval_seconds: 15
+                last_sequence: 0
+                accepting_new_sandboxes: false
+                draining: false
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '409':
+          description: Disk identity changed, another instance owns an unexpired session, or the supplied instance already expired.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Error'}
+                  - properties:
+                      code: {const: state_conflict}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /v1/workers/{workerID}/heartbeat:
+    parameters:
+      - {$ref: '#/components/parameters/WorkerID'}
+    post:
+      operationId: reportWorkerHeartbeat
+      summary: Renew a worker lease and report current health and capacity
+      security:
+        - WorkerBearer: []
+      description: |
+        Send one complete report per heartbeat. Update health, capacity and the lease atomically
+        only when the node credential, current unexpired session and sequence are valid.
+
+        Start sequence at 1 and increase it within the session. Repeating the most recently accepted
+        sequence with identical fields returns the same lease deadline and accepted sequence without
+        extending the lease. The response reports the current operator drain gate and server time.
+        Older sequences, changed payloads using the same sequence, and superseded sessions return 409.
+        After lease expiry the worker stops claiming jobs and re-registers with a fresh instance_id
+        when eligible. Timeouts or 503 never imply the report was accepted. Retry the same sequence
+        and report while the last confirmed lease remains valid.
+
+        Report reconciling until local recovery checks finish and unhealthy when dependencies fail.
+        Use server_time and lease_expires_at to calculate the remaining lease conservatively on a local
+        monotonic clock, accounting for request latency. On a session conflict, stop claiming work
+        until the registration is confirmed again.
+
+        Only a ready worker with an unexpired lease and without an operator drain is eligible for
+        new sandboxes. Existing assigned jobs remain eligible during drain under their normal lease
+        rules. Capacity is checked again for each new allocation. A valid heartbeat does not
+        remove a drain or make an unhealthy worker eligible.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WorkerHeartbeat'}
+            example:
+              session_id: '29676275-060e-41ac-9ab9-a7af184ed17b'
+              sequence: 1
+              health: ready
+              capacity:
+                cpu_millicores: 8000
+                memory_bytes: 17179869184
+                workspace_bytes: 107374182400
+                pids_limit: 2048
+      responses:
+        '200':
+          description: Report accepted or safely replayed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerLease'}
+              example:
+                worker_id: worker-01
+                session_id: '29676275-060e-41ac-9ab9-a7af184ed17b'
+                server_time: '2026-12-15T09:00:30Z'
+                lease_expires_at: '2026-12-15T09:01:15Z'
+                heartbeat_interval_seconds: 15
+                last_sequence: 1
+                accepting_new_sandboxes: true
+                draining: false
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409':
+          description: Session or report sequence conflicts with current worker state.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Error'}
+                  - properties:
+                      code: {const: state_conflict}
+        '410': {$ref: '#/components/responses/Error410'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
   /v1/admin/workers/{workerID}/drain:
     parameters:
       - name: workerID
@@ -1092,6 +1232,14 @@ components:
     Bearer:
       type: http
       scheme: bearer
+    WorkerBearer:
+      type: http
+      scheme: bearer
+      description: |
+        Provisioned node credential transmitted over TLS. It is scoped to the workerID in the
+        path and authorizes node registration and reports only. Project and platform credentials
+        are not accepted on worker routes. Missing or invalid credentials return 401; a valid
+        node credential bound to a different workerID returns 403.
   schemas:
     ErrorCode:
       type: string
@@ -1770,6 +1918,101 @@ components:
         max_object_bytes:
           type: integer
           minimum: 0
+    WorkerRegistration:
+      type: object
+      additionalProperties: false
+      required: [disk_id, instance_id]
+      properties:
+        disk_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Stable identifier of the node workspace volume.
+        instance_id:
+          type: string
+          format: uuid
+          description: Unique identifier of this worker process instance.
+    WorkerHeartbeat:
+      type: object
+      additionalProperties: false
+      required: [session_id, sequence, health, capacity]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        sequence:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+        health:
+          type: string
+          enum: [reconciling, ready, unhealthy]
+        capacity: {$ref: '#/components/schemas/WorkerCapacity'}
+    WorkerCapacity:
+      type: object
+      additionalProperties: false
+      description: |
+        Total resource ceilings available for ExecNook allocations on this node, after setting
+        aside host resources. The control plane subtracts its reservations; the worker must not
+        subtract those reservations again. Zero for a resource prevents allocations that need it.
+      required: [cpu_millicores, memory_bytes, workspace_bytes, pids_limit]
+      properties:
+        cpu_millicores:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9223372036854775807
+        memory_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9223372036854775807
+        workspace_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9223372036854775807
+        pids_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9223372036854775807
+    WorkerLease:
+      type: object
+      required: [worker_id, session_id, server_time, lease_expires_at, heartbeat_interval_seconds, last_sequence, accepting_new_sandboxes, draining]
+      properties:
+        worker_id:
+          type: string
+          minLength: 1
+        session_id:
+          type: string
+          format: uuid
+          description: Server-issued fence for reports by the active instance.
+        server_time:
+          type: string
+          format: date-time
+          description: Control plane time when it constructed the response.
+        lease_expires_at:
+          type: string
+          format: date-time
+          description: Absolute deadline from the control plane clock.
+        heartbeat_interval_seconds:
+          type: integer
+          minimum: 1
+          description: Server-recommended time between reports.
+        last_sequence:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9223372036854775807
+          description: Latest accepted report, or zero if none has been accepted.
+        accepting_new_sandboxes:
+          type: boolean
+          description: The control plane considers this worker eligible, subject to capacity for each new assignment.
+        draining:
+          type: boolean
+          description: Operator-controlled drain gate. Heartbeats cannot clear it.
     WorkerDrain:
       type: object
       properties:
@@ -2122,6 +2365,15 @@ components:
             type: integer
             minimum: 0
   parameters:
+    WorkerID:
+      name: workerID
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+      description: Stable identity assigned to the worker when its credential is provisioned.
     IdempotencyKey:
       name: Idempotency-Key
       in: header
