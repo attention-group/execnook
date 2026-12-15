@@ -90,6 +90,7 @@ psql -X -d execnook -f migrations/0002_project_members.sql
 psql -X -d execnook -f migrations/0003_project_service_tokens.sql
 psql -X -d execnook -f migrations/0004_sandbox_operations.sql
 psql -X -d execnook -f migrations/0005_project_quota.sql
+psql -X -d execnook -f migrations/0006_sandbox_lifetime.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。当前 API 启动时不会读取这些表。
@@ -107,3 +108,5 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 ```
 
 操作队列集成测试还验证同一沙盒内按入队顺序领取。队首被锁定或已领取时，后续操作必须等到队首完成才能领取。
+
+沙盒续期的集成测试验证期限上限、过期拒绝和续期与状态更新的并发处理。
