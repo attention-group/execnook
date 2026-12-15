@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/attention-group/execnook/internal/httpapi"
@@ -35,8 +38,21 @@ func runAPI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer listener.Close()
 
+	handler := httpapi.NewHandler()
+	if dsn := os.Getenv("EXECNOOK_POSTGRES_DSN"); dsn != "" {
+		db, err := sql.Open("postgres", dsn)
+		if err != nil {
+			fmt.Fprintln(stderr, "API PostgreSQL configuration is invalid")
+			return 1
+		}
+		defer db.Close()
+		handler = httpapi.NewSandboxHandler(sandboxDBService{db: db})
+		sweepCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go sweepManagedSandboxes(sweepCtx, db, log.New(stderr, "", log.LstdFlags))
+	}
 	server := &http.Server{
-		Handler:           httpapi.NewHandler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	defer server.Close()

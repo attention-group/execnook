@@ -37,8 +37,20 @@ func RenewSandbox(ctx context.Context, tx *sql.Tx, projectID, sandboxID string, 
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return time.Time{}, fmt.Errorf("read renewal time: %w", err)
 	}
-	if (hard.Valid && !now.Before(hard.Time)) || (idle.Valid && !now.Before(idle.Time)) {
+	if hard.Valid && !now.Before(hard.Time) {
 		return time.Time{}, ErrSandboxExpired
+	}
+	if idle.Valid && !now.Before(idle.Time) {
+		var active bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM sandbox_operations
+				WHERE project_id=$1 AND sandbox_id=$2 AND result IS NULL AND attempt_version>0)
+		`, projectID, sandboxID).Scan(&active); err != nil {
+			return time.Time{}, err
+		}
+		if !active {
+			return time.Time{}, ErrSandboxExpired
+		}
 	}
 	if state != sandbox.Ready || !hard.Valid || !idle.Valid {
 		return time.Time{}, ErrSandboxStateConflict

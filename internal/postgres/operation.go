@@ -25,10 +25,14 @@ const QueuedOperationQuota = "queued_operations"
 // QueueOperationWithQuota reserves a queue slot and queues the operation in
 // the submission transaction. Roll back the transaction on any error.
 func QueueOperationWithQuota(ctx context.Context, tx *sql.Tx, projectID, sandboxID, id, kind string) (int64, error) {
+	sequence, err := QueueOperation(ctx, tx, projectID, sandboxID, id, kind)
+	if err != nil {
+		return 0, err
+	}
 	if err := ReserveProjectQuota(ctx, tx, projectID, QueuedOperationQuota, id, 1); err != nil {
 		return 0, err
 	}
-	return QueueOperation(ctx, tx, projectID, sandboxID, id, kind)
+	return sequence, nil
 }
 
 // QueueOperation assigns the next per-sandbox sequence and inserts the
@@ -39,7 +43,12 @@ func QueueOperation(ctx context.Context, db sandboxStateQuerier, projectID, sand
 	err := db.QueryRowContext(ctx, `
 		WITH sequence AS (
 			UPDATE sandboxes SET operation_sequence = operation_sequence + 1
-			WHERE project_id = $1 AND id = $2
+			WHERE project_id = $1 AND id = $2 AND (
+				($4='cleanup' AND state='deleting') OR
+				($4<>'cleanup' AND state IN ('creating','ready')
+				 AND (hard_expires_at IS NULL OR hard_expires_at > clock_timestamp())
+				 AND (idle_expires_at IS NULL OR idle_expires_at > clock_timestamp()))
+			)
 			RETURNING project_id, id, operation_sequence
 		)
 		INSERT INTO sandbox_operations (project_id, sandbox_id, id, kind, sequence)
@@ -61,6 +70,12 @@ func ClaimOperation(ctx context.Context, db sandboxStateQuerier, projectID, id, 
 			JOIN sandbox_operations AS requested
 			  ON requested.project_id = sandbox.project_id AND requested.sandbox_id = sandbox.id
 			WHERE requested.project_id = $1 AND requested.id = $2
+			  AND (sandbox.worker_id IS NULL OR (sandbox.worker_id = $3 AND EXISTS (
+			    SELECT 1 FROM worker_nodes n WHERE n.id = sandbox.worker_id AND n.lease_until > clock_timestamp()
+			  )))
+			  AND ((requested.kind = 'cleanup' AND sandbox.state = 'deleting') OR (requested.kind <> 'cleanup' AND sandbox.state IN ('creating','ready')
+			    AND (sandbox.hard_expires_at IS NULL OR sandbox.hard_expires_at > clock_timestamp())
+			    AND (sandbox.idle_expires_at IS NULL OR sandbox.idle_expires_at > clock_timestamp())))
 			FOR UPDATE OF sandbox SKIP LOCKED
 		), locked AS MATERIALIZED (
 			SELECT head.project_id, head.id, head.attempt_version
@@ -80,11 +95,16 @@ func ClaimOperation(ctx context.Context, db sandboxStateQuerier, projectID, id, 
 			FROM locked
 			WHERE operation.project_id = locked.project_id AND operation.id = locked.id
 			  AND CASE WHEN locked.attempt_version = 0 THEN $4::timestamptz > clock_timestamp() ELSE false END
-			RETURNING operation.project_id, operation.id, operation.attempt_version
+			RETURNING operation.project_id, operation.id, operation.attempt_version, operation.kind, operation.sandbox_id
+		), attempt AS (
+			INSERT INTO operation_attempts (project_id, operation_id, version, worker_id, lease_expires_at)
+			SELECT project_id, id, attempt_version, $3, $4 FROM claimed
+			RETURNING version
+		), cleanup_started AS (
+			UPDATE sandboxes AS sandbox SET cleanup_status='running', updated_at=statement_timestamp()
+			FROM claimed WHERE claimed.kind='cleanup' AND sandbox.project_id=claimed.project_id AND sandbox.id=claimed.sandbox_id
 		)
-		INSERT INTO operation_attempts (project_id, operation_id, version, worker_id, lease_expires_at)
-		SELECT project_id, id, attempt_version, $3, $4 FROM claimed
-		RETURNING version
+		SELECT version FROM attempt
 	`, projectID, id, workerID, expiresAt).Scan(&attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrOperationLeaseConflict

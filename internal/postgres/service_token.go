@@ -54,14 +54,24 @@ func AuthenticateProjectServiceToken(ctx context.Context, db sandboxStateQuerier
 	if credential == "" || !scope.Valid() {
 		return 0, sql.ErrNoRows
 	}
+	id, allowed, err := CheckProjectServiceTokenScope(ctx, db, projectID, credential, scope)
+	if err == nil && !allowed {
+		return 0, sql.ErrNoRows
+	}
+	return id, err
+}
+
+// CheckProjectServiceTokenScope distinguishes a valid current-project token with
+// insufficient scope from an unknown, expired or revoked credential.
+func CheckProjectServiceTokenScope(ctx context.Context, db sandboxStateQuerier, projectID, credential string, scope identity.ServiceTokenScope) (int64, bool, error) {
 	digest := sha256.Sum256([]byte(credential))
 	var id int64
+	var allowed bool
 	err := db.QueryRowContext(ctx, `
-		SELECT id FROM project_service_tokens
-		WHERE project_id = $1 AND digest = $2 AND $3 = ANY(scopes)
-		  AND expires_at > clock_timestamp() AND revoked_at IS NULL
-	`, projectID, digest[:], scope).Scan(&id)
-	return id, err
+		SELECT id, $3 = ANY(scopes) FROM project_service_tokens
+		WHERE project_id = $1 AND digest = $2 AND expires_at > clock_timestamp() AND revoked_at IS NULL
+	`, projectID, digest[:], scope).Scan(&id, &allowed)
+	return id, allowed, err
 }
 
 // RevokeProjectServiceToken revokes a token when the actor manages its project.

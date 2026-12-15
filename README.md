@@ -22,7 +22,20 @@ curl -i http://127.0.0.1:8080/healthz
 
 ## API 契约
 
-[v1 OpenAPI 契约](api/openapi.yaml)描述目标控制面 API。当前服务提供 `/healthz` 和 `/readyz` 两个探针。
+[v1 OpenAPI 契约](api/openapi.yaml)描述控制面 API。未配置 PostgreSQL 时，服务提供 `/healthz` 和 `/readyz` 两个探针。
+
+应用下列迁移后，通过环境变量 `EXECNOOK_POSTGRES_DSN` 提供控制面数据库连接。重新启动后，`sandboxd api` 提供项目范围内的沙盒创建、列表、查询、续期和删除接口。请求需要项目服务令牌，其中包含 `execute` 权限。创建还需要项目中存在对应模板，配置 `sandboxes` 和 `queued_operations` 限额，并有正常续租且具备资源容量的 Worker。当前资源配置为 `default`，闲置期限默认为 30 分钟，最长寿命为 8 小时。
+
+创建请求接受 `Idempotency-Key`。例如使用环境变量中的项目令牌请求创建。
+
+```sh
+curl -sS -X POST http://127.0.0.1:8080/v1/projects/example/sandboxes \
+  -H "Authorization: Bearer $EXECNOOK_PROJECT_TOKEN" \
+  -H "Content-Type: application/json" -H "Idempotency-Key: build-001" \
+  --data '{"template_version_id":"go-ci-1","ttl_seconds":1800}'
+```
+
+创建返回 HTTP 202，不阻塞等待节点初始化。到期与删除都会发起清理，`cleanup_status` 会保留节点确认进度。节点确认物理清理完成后释放沙盒配额。没有可用节点或可用容量时，新的创建请求返回 HTTP 503。 当前仓库的节点进程尚未接入这些控制面操作，实际节点联调需要能够注册并回报初始化与清理结果的 Worker。
 
 ## 检查 Linux 工作节点
 
@@ -92,9 +105,10 @@ psql -X -d execnook -f migrations/0004_sandbox_operations.sql
 psql -X -d execnook -f migrations/0005_project_quota.sql
 psql -X -d execnook -f migrations/0006_sandbox_lifetime.sql
 psql -X -d execnook -f migrations/0007_sandbox_create_keys.sql
+psql -X -d execnook -f migrations/0008_sandbox_control_plane.sql
 ```
 
-迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。当前 API 启动时不会读取这些表。
+迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
 
 ## 运行测试
 
@@ -113,3 +127,5 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 沙盒续期的集成测试验证期限上限、过期拒绝和续期与状态更新的并发处理。
 
 创建请求幂等记录的集成测试覆盖并发重放、跨项目隔离、请求内容冲突与事务回滚。
+
+数据库已初始化时，可以在设置 `EXECNOOK_TEST_POSTGRES_DSN` 后，用 `go test -count=1 -run TestSandboxAPIWithPostgres ./cmd/sandboxd` 验证沙盒 API 和 PostgreSQL 的集成。测试使用临时项目和模拟节点回执。

@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log"
+	"time"
+
+	"github.com/attention-group/execnook/internal/httpapi"
+	"github.com/attention-group/execnook/internal/identity"
+	"github.com/attention-group/execnook/internal/postgres"
+)
+
+type sandboxDBService struct {
+	db *sql.DB
+}
+
+func (s sandboxDBService) Ready(ctx context.Context) error {
+	var ready bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT to_regclass('execnook_schema_migrations') IS NOT NULL AND
+			to_regclass('sandbox_renew_keys') IS NOT NULL AND to_regclass('worker_nodes') IS NOT NULL
+	`).Scan(&ready)
+	if err == nil && !ready {
+		return httpapi.ErrServiceUnavailable
+	}
+	return err
+}
+
+func (s sandboxDBService) Authorize(ctx context.Context, projectID, bearer string) error {
+	_, allowed, err := postgres.CheckProjectServiceTokenScope(ctx, s.db, projectID, bearer, identity.ServiceTokenExecute)
+	if errors.Is(err, sql.ErrNoRows) {
+		return httpapi.ErrUnauthenticated
+	}
+	if err == nil && !allowed {
+		return httpapi.ErrPermissionDenied
+	}
+	return err
+}
+
+func (s sandboxDBService) Create(ctx context.Context, projectID, key string, req httpapi.CreateRequest) (httpapi.Sandbox, error) {
+	if req.ResourceProfile != "" && req.ResourceProfile != "default" {
+		return httpapi.Sandbox{}, httpapi.ErrInvalidRequest
+	}
+	if req.TTLSeconds == 0 {
+		req.TTLSeconds = postgres.DefaultSandboxTTLSeconds
+	}
+	return apiSandbox(postgres.CreateManagedSandbox(ctx, s.db, projectID, key, req.TemplateVersionID, req.TTLSeconds))
+}
+
+func (s sandboxDBService) Get(ctx context.Context, projectID, id string) (httpapi.Sandbox, error) {
+	return apiSandbox(postgres.GetManagedSandbox(ctx, s.db, projectID, id))
+}
+
+func (s sandboxDBService) List(ctx context.Context, projectID, after string, limit int) ([]httpapi.Sandbox, error) {
+	found, err := postgres.ListManagedSandboxes(ctx, s.db, projectID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]httpapi.Sandbox, len(found))
+	for i, row := range found {
+		result[i], _ = apiSandbox(row, nil)
+	}
+	return result, nil
+}
+
+func (s sandboxDBService) Renew(ctx context.Context, projectID, id, key string, ttlSeconds int64) (httpapi.Sandbox, error) {
+	return apiSandbox(postgres.RenewManagedSandbox(ctx, s.db, projectID, id, key, ttlSeconds))
+}
+
+func (s sandboxDBService) Delete(ctx context.Context, projectID, id string) (httpapi.Sandbox, error) {
+	return apiSandbox(postgres.RequestSandboxDeletion(ctx, s.db, projectID, id))
+}
+
+func apiSandbox(view postgres.ManagedSandbox, err error) (httpapi.Sandbox, error) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		err = httpapi.ErrNotFound
+	case errors.Is(err, postgres.ErrSandboxCreateKeyConflict):
+		err = httpapi.ErrIdempotencyConflict
+	case errors.Is(err, postgres.ErrSandboxStateConflict), errors.Is(err, postgres.ErrSandboxLifetimeExceeded):
+		err = httpapi.ErrStateConflict
+	case errors.Is(err, postgres.ErrSandboxExpired):
+		err = httpapi.ErrResourceExpired
+	case errors.Is(err, postgres.ErrInvalidSandboxTTL):
+		err = httpapi.ErrInvalidRequest
+	case errors.Is(err, postgres.ErrNoWorkerCapacity):
+		err = httpapi.ErrServiceUnavailable
+	case errors.Is(err, postgres.ErrProjectQuotaExceeded):
+		err = httpapi.ErrQuotaExceeded
+	}
+	return httpapi.Sandbox{
+		ID: view.ID, TemplateVersionID: view.TemplateVersionID, Status: string(view.Status),
+		ExpiresAt: view.ExpiresAt, CleanupStatus: view.CleanupStatus,
+	}, err
+}
+
+func sweepManagedSandboxes(ctx context.Context, db *sql.DB, logger *log.Logger) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		sweepCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := postgres.ExpireManagedSandboxes(sweepCtx, db, 32)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			logger.Print("sandbox expiry scan failed")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}

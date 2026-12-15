@@ -1,0 +1,302 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// SandboxService exposes the sandbox operations needed by the HTTP routes.
+type SandboxService interface {
+	Ready(context.Context) error
+	Authorize(ctx context.Context, projectID, bearer string) error
+	Create(ctx context.Context, projectID, key string, request CreateRequest) (Sandbox, error)
+	Get(ctx context.Context, projectID, id string) (Sandbox, error)
+	List(ctx context.Context, projectID, after string, limit int) ([]Sandbox, error)
+	Renew(ctx context.Context, projectID, id, key string, ttlSeconds int64) (Sandbox, error)
+	Delete(ctx context.Context, projectID, id string) (Sandbox, error)
+}
+
+type CreateRequest struct {
+	TemplateVersionID string `json:"template_version_id"`
+	ResourceProfile   string `json:"resource_profile,omitempty"`
+	TTLSeconds        int64  `json:"ttl_seconds,omitempty"`
+}
+
+type Sandbox struct {
+	ID                string    `json:"id"`
+	TemplateVersionID string    `json:"template_version_id"`
+	Status            string    `json:"status"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	CleanupStatus     string    `json:"cleanup_status"`
+	Reason            string    `json:"reason,omitempty"`
+}
+
+type apiError struct {
+	status        int
+	code, message string
+}
+
+func (e *apiError) Error() string { return e.message }
+
+var (
+	ErrInvalidRequest      = &apiError{http.StatusBadRequest, "invalid_request", "The request is invalid."}
+	ErrUnauthenticated     = &apiError{http.StatusUnauthorized, "unauthenticated", "A valid bearer credential is required."}
+	ErrPermissionDenied    = &apiError{http.StatusForbidden, "permission_denied", "The credential does not authorize this action."}
+	ErrNotFound            = &apiError{http.StatusNotFound, "not_found", "The requested resource does not exist."}
+	ErrStateConflict       = &apiError{http.StatusConflict, "state_conflict", "The resource state prevents this action."}
+	ErrIdempotencyConflict = &apiError{http.StatusConflict, "idempotency_conflict", "The idempotency key was used with different input."}
+	ErrResourceExpired     = &apiError{http.StatusGone, "resource_expired", "The requested resource has expired."}
+	ErrQuotaExceeded       = &apiError{http.StatusTooManyRequests, "quota_exceeded", "The project quota prevents this action."}
+	ErrServiceUnavailable  = &apiError{http.StatusServiceUnavailable, "service_unavailable", "The service cannot accept the request right now."}
+
+	errBodyTooLarge         = &apiError{http.StatusRequestEntityTooLarge, "body_too_large", "The request body is too large."}
+	errUnsupportedMediaType = &apiError{http.StatusUnsupportedMediaType, "unsupported_media_type", "The request body must be application/json."}
+	errInternal             = &apiError{http.StatusInternalServerError, "internal_error", "The service could not complete the request."}
+)
+
+const (
+	maxSandboxBodyBytes = 16 << 10
+	defaultPageLimit    = 50
+	maxPageLimit        = 100
+)
+
+type sandboxRoutes struct {
+	service SandboxService
+}
+
+// NewSandboxHandler enables project sandbox operations alongside the probes.
+func NewSandboxHandler(service SandboxService) http.Handler {
+	routes := sandboxRoutes{service: service}
+	mux := newProbeMux(service.Ready)
+	const collection = "/v1/projects/{projectID}/sandboxes"
+	mux.HandleFunc("POST "+collection, routes.authorized(routes.create))
+	mux.HandleFunc("GET "+collection, routes.authorized(routes.list))
+	mux.HandleFunc("GET "+collection+"/{id}", routes.authorized(routes.get))
+	mux.HandleFunc("POST "+collection+"/{id}/renew", routes.authorized(routes.renew))
+	mux.HandleFunc("DELETE "+collection+"/{id}", routes.authorized(routes.delete))
+	return mux
+}
+
+func (h sandboxRoutes) authorized(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		credentials := r.Header.Values("Authorization")
+		if len(credentials) != 1 {
+			writeAPIError(w, ErrUnauthenticated)
+			return
+		}
+		parts := strings.Fields(credentials[0])
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+			writeAPIError(w, ErrUnauthenticated)
+			return
+		}
+		if err := h.service.Authorize(r.Context(), r.PathValue("projectID"), parts[1]); err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (h sandboxRoutes) create(w http.ResponseWriter, r *http.Request) {
+	key, err := sandboxIdempotencyKey(r)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+
+	var body struct {
+		TemplateVersionID string          `json:"template_version_id"`
+		ResourceProfile   json.RawMessage `json:"resource_profile"`
+		TTLSeconds        json.RawMessage `json:"ttl_seconds"`
+	}
+	if err := decodeSandboxJSON(w, r, &body); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	request := CreateRequest{TemplateVersionID: body.TemplateVersionID}
+	if strings.TrimSpace(request.TemplateVersionID) == "" {
+		writeAPIError(w, ErrInvalidRequest)
+		return
+	}
+	if len(body.ResourceProfile) != 0 {
+		if err := json.Unmarshal(body.ResourceProfile, &request.ResourceProfile); err != nil || strings.TrimSpace(request.ResourceProfile) == "" {
+			writeAPIError(w, ErrInvalidRequest)
+			return
+		}
+	}
+	if len(body.TTLSeconds) != 0 {
+		if err := json.Unmarshal(body.TTLSeconds, &request.TTLSeconds); err != nil || request.TTLSeconds < 1 {
+			writeAPIError(w, ErrInvalidRequest)
+			return
+		}
+	}
+
+	sandbox, err := h.service.Create(r.Context(), r.PathValue("projectID"), key, request)
+	writeSandboxResponse(w, http.StatusAccepted, sandbox, err)
+}
+
+func (h sandboxRoutes) get(w http.ResponseWriter, r *http.Request) {
+	sandbox, err := h.service.Get(r.Context(), r.PathValue("projectID"), r.PathValue("id"))
+	writeSandboxResponse(w, http.StatusOK, sandbox, err)
+}
+
+func (h sandboxRoutes) list(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 {
+		writeAPIError(w, ErrInvalidRequest)
+		return
+	}
+	limit := defaultPageLimit
+	if query.Has("limit") {
+		limit, err = strconv.Atoi(query.Get("limit"))
+		if err != nil || limit < 1 {
+			writeAPIError(w, ErrInvalidRequest)
+			return
+		}
+		limit = min(limit, maxPageLimit)
+	}
+	var after string
+	if query.Has("cursor") {
+		cursor, err := base64.RawURLEncoding.Strict().DecodeString(query.Get("cursor"))
+		if err != nil || len(cursor) == 0 || !utf8.Valid(cursor) || strings.ContainsRune(string(cursor), 0) {
+			writeAPIError(w, ErrInvalidRequest)
+			return
+		}
+		after = string(cursor)
+	}
+
+	items, err := h.service.List(r.Context(), r.PathValue("projectID"), after, limit+1)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	page := struct {
+		Items      []Sandbox `json:"items"`
+		NextCursor string    `json:"next_cursor,omitempty"`
+	}{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(items[limit-1].ID))
+	}
+	if page.Items == nil {
+		page.Items = []Sandbox{}
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (h sandboxRoutes) renew(w http.ResponseWriter, r *http.Request) {
+	key, err := sandboxIdempotencyKey(r)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	var request struct {
+		TTLSeconds int64 `json:"ttl_seconds"`
+	}
+	if err := decodeSandboxJSON(w, r, &request); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	if request.TTLSeconds < 1 {
+		writeAPIError(w, ErrInvalidRequest)
+		return
+	}
+	sandbox, err := h.service.Renew(r.Context(), r.PathValue("projectID"), r.PathValue("id"), key, request.TTLSeconds)
+	writeSandboxResponse(w, http.StatusOK, sandbox, err)
+}
+
+func (h sandboxRoutes) delete(w http.ResponseWriter, r *http.Request) {
+	sandbox, err := h.service.Delete(r.Context(), r.PathValue("projectID"), r.PathValue("id"))
+	status := http.StatusAccepted
+	if sandbox.CleanupStatus == "complete" {
+		status = http.StatusOK
+	}
+	writeSandboxResponse(w, status, sandbox, err)
+}
+
+func sandboxIdempotencyKey(r *http.Request) (string, error) {
+	values := r.Header.Values("Idempotency-Key")
+	switch {
+	case len(values) == 0:
+		return "", nil
+	case len(values) == 1 && strings.TrimSpace(values[0]) != "":
+		return values[0], nil
+	default:
+		return "", ErrInvalidRequest
+	}
+}
+
+func decodeSandboxJSON(w http.ResponseWriter, r *http.Request, destination any) error {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		return errUnsupportedMediaType
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSandboxBodyBytes))
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode(destination)
+	if err == nil {
+		var extra json.RawMessage
+		err = decoder.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return errBodyTooLarge
+	}
+	return ErrInvalidRequest
+}
+
+func writeSandboxResponse(w http.ResponseWriter, status int, response Sandbox, err error) {
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, status, response)
+}
+
+func writeAPIError(w http.ResponseWriter, err error) {
+	var problem *apiError
+	if !errors.As(err, &problem) {
+		problem = errInternal
+	}
+	if problem.status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	id := requestID()
+	w.Header().Set("X-Request-ID", id)
+	writeJSON(w, problem.status, struct {
+		Code      string `json:"code"`
+		RequestID string `json:"request_id"`
+		Message   string `json:"message"`
+	}{problem.code, id, problem.message})
+}
+
+func requestID() string {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return fmt.Sprintf("req-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(random[:])
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
