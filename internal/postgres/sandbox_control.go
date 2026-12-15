@@ -139,7 +139,7 @@ func reserveSandboxWorker(ctx context.Context, tx *sql.Tx) (string, error) {
 		var id string
 		err := tx.QueryRowContext(ctx, `
 			SELECT id FROM worker_nodes
-			WHERE id > $1 AND accepting AND lease_until > clock_timestamp()
+			WHERE id > $1 AND accepting AND NOT draining AND lease_until > clock_timestamp()
 				AND cpu_millicores >= $2 AND memory_bytes >= $3 AND workspace_bytes >= $4 AND pids_limit >= $5
 			ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
 		`, after, sandboxCPUMillicores, sandboxMemoryBytes, sandboxWorkspaceBytes, sandboxPIDLimit).Scan(&id)
@@ -153,7 +153,7 @@ func reserveSandboxWorker(ctx context.Context, tx *sql.Tx) (string, error) {
 		// might have committed its sandbox after the selection snapshot was taken.
 		var fits bool
 		err = tx.QueryRowContext(ctx, `
-			SELECT lease_until > clock_timestamp() AND
+			SELECT accepting AND NOT draining AND lease_until > clock_timestamp() AND
 			    n.cpu_millicores - COALESCE(sum(s.cpu_millicores),0) >= $2 AND
 			    n.memory_bytes - COALESCE(sum(s.memory_bytes),0) >= $3 AND
 			    n.workspace_bytes - COALESCE(sum(s.workspace_bytes),0) >= $4 AND

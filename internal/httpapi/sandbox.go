@@ -68,9 +68,9 @@ var (
 )
 
 const (
-	maxSandboxBodyBytes = 16 << 10
-	defaultPageLimit    = 50
-	maxPageLimit        = 100
+	maxJSONBodyBytes = 16 << 10
+	defaultPageLimit = 50
+	maxPageLimit     = 100
 )
 
 type sandboxRoutes struct {
@@ -79,6 +79,10 @@ type sandboxRoutes struct {
 
 // NewSandboxHandler enables project sandbox operations alongside the probes.
 func NewSandboxHandler(service SandboxService) http.Handler {
+	return newSandboxMux(service)
+}
+
+func newSandboxMux(service SandboxService) *http.ServeMux {
 	routes := sandboxRoutes{service: service}
 	mux := newProbeMux(service.Ready)
 	const collection = "/v1/projects/{projectID}/sandboxes"
@@ -92,17 +96,12 @@ func NewSandboxHandler(service SandboxService) http.Handler {
 
 func (h sandboxRoutes) authorized(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		credentials := r.Header.Values("Authorization")
-		if len(credentials) != 1 {
+		bearer, ok := bearerCredential(r)
+		if !ok {
 			writeAPIError(w, ErrUnauthenticated)
 			return
 		}
-		parts := strings.Fields(credentials[0])
-		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-			writeAPIError(w, ErrUnauthenticated)
-			return
-		}
-		if err := h.service.Authorize(r.Context(), r.PathValue("projectID"), parts[1]); err != nil {
+		if err := h.service.Authorize(r.Context(), r.PathValue("projectID"), bearer); err != nil {
 			writeAPIError(w, err)
 			return
 		}
@@ -122,7 +121,7 @@ func (h sandboxRoutes) create(w http.ResponseWriter, r *http.Request) {
 		ResourceProfile   json.RawMessage `json:"resource_profile"`
 		TTLSeconds        json.RawMessage `json:"ttl_seconds"`
 	}
-	if err := decodeSandboxJSON(w, r, &body); err != nil {
+	if err := decodeJSONBody(w, r, &body); err != nil {
 		writeAPIError(w, err)
 		return
 	}
@@ -206,7 +205,7 @@ func (h sandboxRoutes) renew(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		TTLSeconds int64 `json:"ttl_seconds"`
 	}
-	if err := decodeSandboxJSON(w, r, &request); err != nil {
+	if err := decodeJSONBody(w, r, &request); err != nil {
 		writeAPIError(w, err)
 		return
 	}
@@ -239,12 +238,12 @@ func sandboxIdempotencyKey(r *http.Request) (string, error) {
 	}
 }
 
-func decodeSandboxJSON(w http.ResponseWriter, r *http.Request, destination any) error {
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, destination any) error {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		return errUnsupportedMediaType
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSandboxBodyBytes))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
 	decoder.DisallowUnknownFields()
 	err = decoder.Decode(destination)
 	if err == nil {
@@ -299,4 +298,16 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func bearerCredential(r *http.Request) (string, bool) {
+	values := r.Header.Values("Authorization")
+	if len(values) != 1 {
+		return "", false
+	}
+	parts := strings.Fields(values[0])
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", false
+	}
+	return parts[1], true
 }

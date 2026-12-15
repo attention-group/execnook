@@ -46,7 +46,7 @@ func runAPI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		defer db.Close()
-		handler = httpapi.NewSandboxHandler(sandboxDBService{db: db})
+		handler = httpapi.NewControlPlaneHandler(sandboxDBService{db: db}, workerDBService{db: db})
 		sweepCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go sweepManagedSandboxes(sweepCtx, db, log.New(stderr, "", log.LstdFlags))

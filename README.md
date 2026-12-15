@@ -35,7 +35,24 @@ curl -sS -X POST http://127.0.0.1:8080/v1/projects/example/sandboxes \
   --data '{"template_version_id":"go-ci-1","ttl_seconds":1800}'
 ```
 
-创建返回 HTTP 202，不阻塞等待节点初始化。到期与删除都会发起清理，`cleanup_status` 会保留节点确认进度。节点确认物理清理完成后释放沙盒配额。没有可用节点或可用容量时，新的创建请求返回 HTTP 503。 当前仓库的节点进程尚未接入这些控制面操作，实际节点联调需要能够注册并回报初始化与清理结果的 Worker。
+创建返回 HTTP 202，不阻塞等待节点初始化。到期与删除都会发起清理，`cleanup_status` 会保留节点确认进度。节点确认物理清理完成后释放沙盒配额。没有可用节点或可用容量时，新的创建请求返回 HTTP 503。 Worker 的工作区初始化和物理回收需要节点侧接入。
+
+## Worker 注册与容量上报
+
+应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。
+
+```sql
+INSERT INTO worker_credentials (worker_id, digest, expires_at)
+VALUES (:'worker_id', decode(:'worker_token_sha256', 'hex'), clock_timestamp() + interval '1 day');
+```
+
+用 `psql -v worker_id=worker-01 -v worker_token_sha256=...` 提供上面的参数，其中摘要为 64 位十六进制字符串。撤销凭据时设置该摘要记录的 `revoked_at`。
+
+- `PUT /v1/workers/{workerID}/registration` 提交稳定的 `disk_id` 和每次进程启动时生成的 `instance_id` UUID。
+- `POST /v1/workers/{workerID}/heartbeat` 带回注册返回的 `session_id`、递增序号、健康状态和完整容量。建议每 15 秒上报，租约为 45 秒。重放最近一次相同报告不会额外延长租约。
+- 首次报告 `ready` 才能参与调度。报告四项资源的总容量，控制面扣除已预留资源。操作员设置的排水状态保留，心跳重放也能读取到它。
+
+设置 `EXECNOOK_TEST_POSTGRES_DSN` 指向已迁移的临时库，运行 `go test -count=1 -run TestWorkerAPIWithPostgres ./cmd/sandboxd` 验证真实 HTTP 服务、节点凭据、会话和 PostgreSQL 状态。
 
 ## 检查 Linux 工作节点
 
@@ -106,6 +123,7 @@ psql -X -d execnook -f migrations/0005_project_quota.sql
 psql -X -d execnook -f migrations/0006_sandbox_lifetime.sql
 psql -X -d execnook -f migrations/0007_sandbox_create_keys.sql
 psql -X -d execnook -f migrations/0008_sandbox_control_plane.sql
+psql -X -d execnook -f migrations/0009_worker_registration.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
