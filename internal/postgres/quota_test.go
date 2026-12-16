@@ -26,7 +26,7 @@ func TestProjectQuotaPostgres(t *testing.T) {
 	project := fmt.Sprintf("quota-%d", time.Now().UnixNano())
 	for _, statement := range []string{
 		"INSERT INTO projects (id, name) VALUES ($1, $1)",
-		"INSERT INTO template_versions (project_id, id, image_ref) VALUES ($1, 'test', 'image')",
+		"INSERT INTO template_versions (project_id, id, name, version, image_ref) VALUES ($1, 'test', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64))",
 		"INSERT INTO sandboxes (project_id, id, template_version_id, cpu_millicores, memory_bytes, workspace_bytes, pids_limit) VALUES ($1, 'sandbox', 'test', 1, 1, 1, 1)",
 		"INSERT INTO project_quota_limits (project_id, resource, maximum) VALUES ($1, 'queued_operations', 1)",
 	} {

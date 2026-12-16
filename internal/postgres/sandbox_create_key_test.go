@@ -31,7 +31,7 @@ func TestSandboxCreateIdempotencyPostgres(t *testing.T) {
 		if _, err := db.ExecContext(ctx, "INSERT INTO projects (id, name) VALUES ($1, 'create key test')", owner); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.ExecContext(ctx, "INSERT INTO template_versions (project_id, id, image_ref) VALUES ($1, 'v1', 'test-image')", owner); err != nil {
+		if _, err := db.ExecContext(ctx, "INSERT INTO template_versions (project_id, id, name, version, image_ref) VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64))", owner); err != nil {
 			t.Fatal(err)
 		}
 	}

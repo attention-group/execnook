@@ -24,7 +24,9 @@ curl -i http://127.0.0.1:8080/healthz
 
 [v1 OpenAPI 契约](api/openapi.yaml)描述控制面 API。未配置 PostgreSQL 时，服务提供 `/healthz` 和 `/readyz` 两个探针。
 
-应用下列迁移后，通过环境变量 `EXECNOOK_POSTGRES_DSN` 提供控制面数据库连接。重新启动后，`sandboxd api` 提供项目范围内的沙盒创建、列表、查询、续期和删除接口。请求需要项目服务令牌，其中包含 `execute` 权限。创建还需要项目中存在对应模板，配置 `sandboxes` 和 `queued_operations` 限额，并有正常续租且具备资源容量的 Worker。当前资源配置为 `default`，闲置期限默认为 30 分钟，最长寿命为 8 小时。
+应用下列迁移后，通过环境变量 `EXECNOOK_POSTGRES_DSN` 提供控制面数据库连接。重新启动后，`sandboxd api` 提供项目范围内的沙盒创建、列表、查询、续期和删除接口。请求需要项目服务令牌，其中包含 `execute` 权限。创建还需要项目中存在指定的模板版本，配置 `sandboxes` 和 `queued_operations` 限额，并有正常续租且具备资源容量的 Worker。当前资源配置为 `default`，闲置期限默认为 30 分钟，最长寿命为 8 小时。
+
+模板版本由数据库操作员预置。新版本需要项目内唯一的 `id` 和 `(name, version)`，镜像引用格式为 `registry/repo@sha256:<digest>`。创建事务用版本的 `cpu_millicores`、`memory_bytes`、`workspace_bytes` 和 `pids_limit` 筛选 Worker，并将具体版本 ID 和资源值写入沙盒。发布更新时使用新的版本 ID。升级前的旧模板记录保留已有沙盒的引用，新建沙盒需要预置带摘要的新版本。
 
 创建请求接受 `Idempotency-Key`。例如使用环境变量中的项目令牌请求创建。
 
@@ -124,6 +126,7 @@ psql -X -d execnook -f migrations/0006_sandbox_lifetime.sql
 psql -X -d execnook -f migrations/0007_sandbox_create_keys.sql
 psql -X -d execnook -f migrations/0008_sandbox_control_plane.sql
 psql -X -d execnook -f migrations/0009_worker_registration.sql
+psql -X -d execnook -f migrations/0010_template_versions.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
@@ -147,3 +150,15 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 创建请求幂等记录的集成测试覆盖并发重放、跨项目隔离、请求内容冲突与事务回滚。
 
 数据库已初始化时，可以在设置 `EXECNOOK_TEST_POSTGRES_DSN` 后，用 `go test -count=1 -run TestSandboxAPIWithPostgres ./cmd/sandboxd` 验证沙盒 API 和 PostgreSQL 的集成。测试使用临时项目和模拟节点回执。
+
+## 验证 S3 传输与对象写入核对
+
+在专用的 S3 兼容测试服务上运行集成测试。先在当前终端设置 `EXECNOOK_S3_ACCESS_KEY` 和 `EXECNOOK_S3_SECRET_KEY`，使用有权创建和删除测试桶及操作桶内对象的账号。为每次运行指定当前未使用的桶名。测试会创建桶并尝试删除它。
+
+```sh
+EXECNOOK_S3_ENDPOINT=http://127.0.0.1:9000 \
+EXECNOOK_S3_BUCKET=execnook-integration-local \
+go test -count=1 -run '^TestIntegration(AgainstAS3Service|ReconcileObjectWrites)$' -v ./internal/objectstore/
+```
+
+`EXECNOOK_S3_REGION` 默认为 `us-east-1`。未设置 `EXECNOOK_S3_ENDPOINT` 时会跳过这两项测试。传输测试覆盖分段上传、下载摘要校验、超限中止和传输限速。写入核对使用真实对象存储与测试记录库，覆盖确认已提交对象、重试缺失对象和清理过期写入。

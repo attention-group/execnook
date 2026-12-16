@@ -147,7 +147,7 @@ func TestWorkerAPIWithPostgres(t *testing.T) {
 		cpu != capacity["cpu_millicores"] || memory != capacity["memory_bytes"] || workspace != capacity["workspace_bytes"] || pids != capacity["pids_limit"] {
 		t.Fatalf("stored capacity %d %d %d %d: %v", cpu, memory, workspace, pids, err)
 	}
-	exec("INSERT INTO template_versions (project_id, id, image_ref) VALUES ($1,'v1','test')", prefix)
+	exec("INSERT INTO template_versions (project_id, id, name, version, image_ref) VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64))", prefix)
 	exec("INSERT INTO project_quota_limits (project_id, resource, maximum) VALUES ($1,'sandboxes',5),($1,'queued_operations',5)", prefix)
 	sandbox, err := postgres.CreateManagedSandbox(ctx, db, prefix, "", "v1", 300)
 	if err != nil {

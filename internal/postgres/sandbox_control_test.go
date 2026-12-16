@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,14 +32,29 @@ func TestManagedSandboxLifecyclePostgres(t *testing.T) {
 		}
 	}
 	exec("INSERT INTO projects (id, name) VALUES ($1, 'managed')", project)
-	exec("INSERT INTO template_versions (project_id, id, image_ref) VALUES ($1, 'v1', 'test')", project)
+	exec(`INSERT INTO template_versions
+        (project_id, id, name, version, image_ref, cpu_millicores, memory_bytes, workspace_bytes, pids_limit)
+        VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64), 750, 1073741824, 3221225472, 128),
+               ($1, 'v2', 'example', '2', 'example/alpine@sha256:' || repeat('b', 64), 1000, 2147483648, 4294967296, 256)`, project)
+	for _, query := range []string{
+		"UPDATE template_versions SET cpu_millicores=1 WHERE project_id=$1 AND id='v1'",
+		"UPDATE template_versions SET image_ref='example/alpine@sha256:' || repeat('c', 64) WHERE project_id=$1 AND id='v1'",
+		"DELETE FROM template_versions WHERE project_id=$1 AND id='v1'",
+		"INSERT INTO template_versions (project_id, id, name, version, image_ref) VALUES ($1, 'tagged', 'example', '3', 'example/alpine:latest')",
+	} {
+		_, err := db.ExecContext(ctx, query, project)
+		var state interface{ SQLState() string }
+		if !errors.As(err, &state) || state.SQLState() != "23514" {
+			t.Fatalf("invalid version write accepted or failed unexpectedly: %s: %v", query, err)
+		}
+	}
 	exec("INSERT INTO project_quota_limits (project_id, resource, maximum) VALUES ($1, 'sandboxes', 5), ($1, 'queued_operations', 5)", project)
 	prefix := project + "-"
 	exec(`INSERT INTO worker_nodes (id, disk_id, accepting, lease_until, cpu_millicores, memory_bytes, workspace_bytes, pids_limit)
 		VALUES ($1, 'disk', false, clock_timestamp()+interval '1 hour', 1000, 2147483648, 2147483648, 256),
 		       ($2, 'disk', true, clock_timestamp()-interval '1 second', 1000, 2147483648, 2147483648, 256),
-		       ($3, 'disk', true, clock_timestamp()+interval '1 hour', 0, 2147483648, 2147483648, 256),
-		       ($4, 'disk', true, clock_timestamp()+interval '1 hour', 1000, 2147483648, 2147483648, 256)`,
+		       ($3, 'disk', true, clock_timestamp()+interval '1 hour', 1000, 2147483648, 2147483648, 256),
+		       ($4, 'disk', true, clock_timestamp()+interval '1 hour', 1000, 2147483648, 3221225472, 256)`,
 		prefix+"a", prefix+"b", prefix+"c", prefix+"d")
 
 	created, err := CreateManagedSandbox(ctx, db, project, "key", "v1", 300)
@@ -55,9 +71,20 @@ func TestManagedSandboxLifecyclePostgres(t *testing.T) {
 	if _, err := CreateManagedSandbox(ctx, db, project, "other-key", "v1", 300); !errors.Is(err, ErrNoWorkerCapacity) {
 		t.Fatalf("second allocation exceeded capacity: %v", err)
 	}
-	var worker string
-	if err := db.QueryRowContext(ctx, "SELECT worker_id FROM sandboxes WHERE project_id=$1 AND id=$2", project, created.ID).Scan(&worker); err != nil || worker != prefix+"d" {
-		t.Fatalf("worker: %q %v", worker, err)
+	var worker, version, image string
+	var resources templateResources
+	err = db.QueryRowContext(ctx, `
+        SELECT s.worker_id, s.template_version_id, v.image_ref, s.cpu_millicores,
+               s.memory_bytes, s.workspace_bytes, s.pids_limit
+        FROM sandboxes s JOIN template_versions v ON (v.project_id,v.id)=(s.project_id,s.template_version_id)
+        WHERE s.project_id=$1 AND s.id=$2`, project, created.ID).
+		Scan(&worker, &version, &image, &resources.cpu, &resources.memory, &resources.workspace, &resources.pids)
+	want := templateResources{cpu: 750, memory: 1073741824, workspace: 3221225472, pids: 128}
+	if err != nil || worker != prefix+"d" || version != "v1" || image != "example/alpine@sha256:"+strings.Repeat("a", 64) || resources != want {
+		t.Fatalf("sandbox binding: worker=%q version=%q image=%q resources=%+v err=%v", worker, version, image, resources, err)
+	}
+	if _, err := CreateManagedSandbox(ctx, db, project, "", "v2", 300); !errors.Is(err, ErrNoWorkerCapacity) {
+		t.Fatalf("v2 requires more workspace than any worker provides: %v", err)
 	}
 	if _, err := GetManagedSandbox(ctx, db, project+"-other", created.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("cross-project get: %v", err)

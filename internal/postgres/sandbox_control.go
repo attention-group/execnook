@@ -18,11 +18,6 @@ const (
 	DefaultSandboxTTLSeconds int64 = 30 * 60
 	MaxSandboxTTLSeconds     int64 = 8 * 60 * 60
 	SandboxQuota                   = "sandboxes"
-
-	sandboxCPUMillicores  = 1000
-	sandboxMemoryBytes    = 2 * 1024 * 1024 * 1024
-	sandboxWorkspaceBytes = 2 * 1024 * 1024 * 1024
-	sandboxPIDLimit       = 256
 )
 
 var ErrNoWorkerCapacity = errors.New("no healthy worker has sufficient capacity")
@@ -106,12 +101,14 @@ func CreateManagedSandbox(ctx context.Context, db *sql.DB, projectID, key, templ
 			return GetManagedSandbox(ctx, tx, projectID, existing)
 		}
 	}
-	var allowedTemplate string
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM template_versions WHERE project_id=$1 AND id=$2 FOR KEY SHARE",
-		projectID, templateID).Scan(&allowedTemplate); err != nil {
+	var resources templateResources
+	if err := tx.QueryRowContext(ctx, `
+		SELECT cpu_millicores, memory_bytes, workspace_bytes, pids_limit
+		FROM template_versions WHERE project_id=$1 AND id=$2 AND name IS NOT NULL FOR SHARE
+	`, projectID, templateID).Scan(&resources.cpu, &resources.memory, &resources.workspace, &resources.pids); err != nil {
 		return ManagedSandbox{}, err
 	}
-	worker, err := reserveSandboxWorker(ctx, tx)
+	worker, err := reserveSandboxWorker(ctx, tx, resources)
 	if err != nil {
 		return ManagedSandbox{}, err
 	}
@@ -122,8 +119,8 @@ func CreateManagedSandbox(ctx context.Context, db *sql.DB, projectID, key, templ
 		INSERT INTO sandboxes (project_id, id, template_version_id, worker_id, cpu_millicores, memory_bytes, workspace_bytes,
 			pids_limit, hard_expires_at, idle_ttl_seconds)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp() + $9 * interval '1 second',$10)
-		RETURNING `+sandboxView, projectID, id, templateID, worker, sandboxCPUMillicores, sandboxMemoryBytes,
-		sandboxWorkspaceBytes, sandboxPIDLimit, MaxSandboxTTLSeconds, ttlSeconds))
+		RETURNING `+sandboxView, projectID, id, templateID, worker, resources.cpu, resources.memory,
+		resources.workspace, resources.pids, MaxSandboxTTLSeconds, ttlSeconds))
 	if err != nil {
 		return ManagedSandbox{}, err
 	}
@@ -133,7 +130,12 @@ func CreateManagedSandbox(ctx context.Context, db *sql.DB, projectID, key, templ
 	return view, tx.Commit()
 }
 
-func reserveSandboxWorker(ctx context.Context, tx *sql.Tx) (string, error) {
+type templateResources struct {
+	cpu, pids         int
+	memory, workspace int64
+}
+
+func reserveSandboxWorker(ctx context.Context, tx *sql.Tx, resources templateResources) (string, error) {
 	var after string
 	for {
 		var id string
@@ -142,7 +144,7 @@ func reserveSandboxWorker(ctx context.Context, tx *sql.Tx) (string, error) {
 			WHERE id > $1 AND accepting AND NOT draining AND lease_until > clock_timestamp()
 				AND cpu_millicores >= $2 AND memory_bytes >= $3 AND workspace_bytes >= $4 AND pids_limit >= $5
 			ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
-		`, after, sandboxCPUMillicores, sandboxMemoryBytes, sandboxWorkspaceBytes, sandboxPIDLimit).Scan(&id)
+		`, after, resources.cpu, resources.memory, resources.workspace, resources.pids).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNoWorkerCapacity
 		}
@@ -160,7 +162,7 @@ func reserveSandboxWorker(ctx context.Context, tx *sql.Tx) (string, error) {
 			    n.pids_limit - COALESCE(sum(s.pids_limit),0) >= $5
 			FROM worker_nodes n LEFT JOIN sandboxes s ON s.worker_id=n.id AND s.state <> 'deleted'
 			WHERE n.id=$1 GROUP BY n.id
-		`, id, sandboxCPUMillicores, sandboxMemoryBytes, sandboxWorkspaceBytes, sandboxPIDLimit).Scan(&fits)
+		`, id, resources.cpu, resources.memory, resources.workspace, resources.pids).Scan(&fits)
 		if err != nil || fits {
 			return id, err
 		}

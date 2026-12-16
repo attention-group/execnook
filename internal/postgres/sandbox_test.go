@@ -35,7 +35,7 @@ func TestCompareAndSetSandboxStatePostgres(t *testing.T) {
 	}
 	for _, id := range []string{project, otherProject} {
 		exec("INSERT INTO projects (id, name) VALUES ($1, 'CAS test')", id)
-		exec("INSERT INTO template_versions (project_id, id, image_ref) VALUES ($1, 'v1', 'test-image')", id)
+		exec("INSERT INTO template_versions (project_id, id, name, version, image_ref) VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64))", id)
 	}
 	exec(`INSERT INTO sandboxes
 		(project_id, id, template_version_id, cpu_millicores, memory_bytes, workspace_bytes, pids_limit)
