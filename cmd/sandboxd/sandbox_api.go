@@ -21,7 +21,8 @@ func (s sandboxDBService) Ready(ctx context.Context) error {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT to_regclass('execnook_schema_migrations') IS NOT NULL AND
 			to_regclass('sandbox_renew_keys') IS NOT NULL AND to_regclass('worker_nodes') IS NOT NULL AND
-			to_regclass('worker_credentials') IS NOT NULL AND to_regclass('worker_instances') IS NOT NULL
+			to_regclass('worker_credentials') IS NOT NULL AND to_regclass('worker_instances') IS NOT NULL AND
+			to_regclass('execution_requests') IS NOT NULL
 	`).Scan(&ready)
 	if err == nil && !ready {
 		return httpapi.ErrServiceUnavailable
@@ -75,6 +76,13 @@ func (s sandboxDBService) Delete(ctx context.Context, projectID, id string) (htt
 }
 
 func apiSandbox(view postgres.ManagedSandbox, err error) (httpapi.Sandbox, error) {
+	return httpapi.Sandbox{
+		ID: view.ID, TemplateVersionID: view.TemplateVersionID, Status: string(view.Status),
+		ExpiresAt: view.ExpiresAt, CleanupStatus: view.CleanupStatus,
+	}, sandboxAPIError(err)
+}
+
+func sandboxAPIError(err error) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		err = httpapi.ErrNotFound
@@ -91,10 +99,7 @@ func apiSandbox(view postgres.ManagedSandbox, err error) (httpapi.Sandbox, error
 	case errors.Is(err, postgres.ErrProjectQuotaExceeded):
 		err = httpapi.ErrQuotaExceeded
 	}
-	return httpapi.Sandbox{
-		ID: view.ID, TemplateVersionID: view.TemplateVersionID, Status: string(view.Status),
-		ExpiresAt: view.ExpiresAt, CleanupStatus: view.CleanupStatus,
-	}, err
+	return err
 }
 
 func sweepManagedSandboxes(ctx context.Context, db *sql.DB, logger *log.Logger) {

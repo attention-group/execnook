@@ -39,7 +39,8 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 		t.Helper()
 		exec("INSERT INTO projects (id, name) VALUES ($1, 'Sandbox API test')", owner)
 		exec("INSERT INTO project_members (project_id, principal_id, role) VALUES ($1, 'owner', 'owner')", owner)
-		exec("INSERT INTO template_versions (project_id, id, name, version, image_ref) VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64))", owner)
+		exec(`INSERT INTO template_versions (project_id, id, name, version, image_ref, execution_timeout_seconds, execution_env_allowlist)
+			VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64), 60, ARRAY['CI'])`, owner)
 		exec("INSERT INTO project_quota_limits (project_id, resource, maximum) VALUES ($1, 'sandboxes', 4), ($1, 'queued_operations', 4)", owner)
 		_, token, err := postgres.IssueProjectServiceToken(ctx, db, owner, "owner",
 			[]identity.ServiceTokenScope{identity.ServiceTokenExecute}, time.Now().Add(time.Hour))
@@ -118,6 +119,8 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	executions := item + "/executions"
+	call("POST", executions, "execute", token, `{"argv":["go","test"]}`, 409)
 	finish(first.ID + "-init")
 	if view := decode(call("GET", item, "", token, "", 200)); view.Status != "ready" {
 		t.Fatalf("unexpected initialized view: %+v", view)
@@ -129,9 +132,52 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	if renewed.Status != "ready" || !decode(call("POST", renew, "renew", token, `{"ttl_seconds":500}`, 200)).ExpiresAt.Equal(renewed.ExpiresAt) {
 		t.Fatal("renewal replay changed the response")
 	}
-	active := first.ID + "-active"
-	if _, err := postgres.QueueOperation(ctx, db, project, first.ID, active, "execute"); err != nil {
-		t.Fatal(err)
+	for _, invalid := range []struct{ input, field string }{
+		{`{"argv":["","test"]}`, "argv[0]"},
+		{`{"argv":["go",null]}`, "argv[1]"},
+		{`{"argv":["go",7]}`, "argv[1]"},
+		{`{"argv":["go"],"cwd":"src/../dst"}`, "cwd"},
+		{`{"argv":["go"],"timeout_seconds":61}`, "timeout_seconds"},
+		{`{"argv":["go"],"env":{"SECRET":"private"}}`, "env.SECRET"},
+		{`{"argv":["go"],"env":null}`, "env"},
+	} {
+		w := call("POST", executions, "execute", token, invalid.input, 400)
+		if !strings.Contains(w.Body.String(), invalid.field) || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("unexpected field error: %s", w.Body.String())
+		}
+	}
+	const command = `{"argv":["go","test"],"cwd":"src","env":{"CI":"true"}}`
+	readExecution := func(w *httptest.ResponseRecorder) httpapi.Execution {
+		t.Helper()
+		var view httpapi.Execution
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.ID == "" || view.SandboxID != first.ID || view.Status != "queued" {
+			t.Fatalf("execution response: %+v, %v", view, err)
+		}
+		return view
+	}
+	call("POST", "/v1/projects/"+other+"/sandboxes/"+first.ID+"/executions", "", otherToken, command, 404)
+	call("POST", executions, "renew", token, command, 409)
+	active := readExecution(call("POST", executions, "execute", token, command, 202)).ID
+	if replay := readExecution(call("POST", executions, "execute", token, command, 202)); replay.ID != active {
+		t.Fatalf("replay returned %s, want %s", replay.ID, active)
+	}
+	call("POST", executions, "execute", token, `{"argv":["go","build"]}`, 409)
+	call("POST", renew, "execute", token, `{"ttl_seconds":500}`, 409)
+	exec("UPDATE project_quota_limits SET maximum=1 WHERE project_id=$1 AND resource='queued_operations'", project)
+	call("POST", executions, "", token, command, 429)
+	var kind, cwd, ci string
+	var timeout, sequence, usedQueue int
+	var deadline time.Time
+	err = db.QueryRowContext(ctx, `
+		SELECT o.kind, o.sequence, e.input->>'cwd', e.input->'env'->>'CI', e.timeout_seconds, e.deadline, q.used
+		FROM execution_requests e JOIN sandbox_operations o USING (project_id,id)
+		JOIN project_quota_limits q ON q.project_id=e.project_id AND q.resource='queued_operations'
+		WHERE e.project_id=$1 AND e.id=$2
+	`, project, active).Scan(&kind, &sequence, &cwd, &ci, &timeout, &deadline, &usedQueue)
+	if err != nil || kind != "execute" || sequence != 2 || cwd != "src" || ci != "true" ||
+		timeout != 60 || deadline.Before(time.Now().Add(45*time.Second)) || usedQueue != 1 {
+		t.Fatalf("queue record: kind=%s sequence=%d cwd=%s CI=%s timeout=%d deadline=%s used=%d err=%v",
+			kind, sequence, cwd, ci, timeout, deadline, usedQueue, err)
 	}
 	attempt, err := postgres.ClaimOperation(ctx, db, project, active, node, time.Now().Add(time.Minute))
 	if err != nil {
@@ -147,6 +193,7 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	call("POST", renew, "", token, `{"ttl_seconds":100}`, 200)
 	exec("UPDATE sandboxes SET hard_expires_at=clock_timestamp()-interval '1 second',idle_expires_at=NULL WHERE project_id=$1 AND id=$2", project, first.ID)
 	call("POST", renew, "", token, `{"ttl_seconds":100}`, 410)
+	call("POST", executions, "", token, command, 410)
 	if _, err := postgres.ExpireManagedSandboxes(ctx, db, 100); err != nil {
 		t.Fatal(err)
 	}

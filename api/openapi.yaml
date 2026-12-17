@@ -1394,9 +1394,12 @@ components:
           type: object
           additionalProperties:
             type: string
+          description: Environment variables allowed by the sandbox template version.
         timeout_seconds:
           type: integer
           minimum: 1
+          maximum: 28800
+          description: Cannot exceed the template version limit, which is also the default.
       required:
         - argv
     Execution:

@@ -91,6 +91,9 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 	mux.HandleFunc("GET "+collection+"/{id}", routes.authorized(routes.get))
 	mux.HandleFunc("POST "+collection+"/{id}/renew", routes.authorized(routes.renew))
 	mux.HandleFunc("DELETE "+collection+"/{id}", routes.authorized(routes.delete))
+	if executions, ok := service.(executionService); ok {
+		mux.HandleFunc("POST "+collection+"/{id}/executions", routes.authorized(executionRoutes{service: executions}.submit))
+	}
 	return mux
 }
 

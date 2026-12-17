@@ -86,7 +86,10 @@ func CreateManagedSandbox(ctx context.Context, db *sql.DB, projectID, key, templ
 			return ManagedSandbox{}, err
 		}
 		var usedForRenewal bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sandbox_renew_keys WHERE project_id=$1 AND key_hash=$2)", projectID, digest[:]).Scan(&usedForRenewal); err != nil {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM sandbox_renew_keys WHERE project_id=$1 AND key_hash=$2)
+			    OR EXISTS (SELECT 1 FROM execution_requests WHERE project_id=$1 AND key_hash=$2)
+		`, projectID, digest[:]).Scan(&usedForRenewal); err != nil {
 			return ManagedSandbox{}, err
 		}
 		if usedForRenewal {
@@ -186,7 +189,10 @@ func RenewManagedSandbox(ctx context.Context, db *sql.DB, projectID, id, key str
 			return ManagedSandbox{}, err
 		}
 		var usedForCreate bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sandbox_create_keys WHERE project_id=$1 AND key_hash=$2)", projectID, digest[:]).Scan(&usedForCreate); err != nil {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM sandbox_create_keys WHERE project_id=$1 AND key_hash=$2)
+			    OR EXISTS (SELECT 1 FROM execution_requests WHERE project_id=$1 AND key_hash=$2)
+		`, projectID, digest[:]).Scan(&usedForCreate); err != nil {
 			return ManagedSandbox{}, err
 		}
 		if usedForCreate {
@@ -232,7 +238,7 @@ func RenewManagedSandbox(ctx context.Context, db *sql.DB, projectID, id, key str
 	return view, tx.Commit()
 }
 
-// Both operations use the project-scoped key namespace. A database lock
+// Mutations use the project-scoped key namespace. A database lock
 // serializes checks and writes across API instances and releases on rollback.
 func lockSandboxMutationKey(ctx context.Context, tx *sql.Tx, projectID, key string) ([sha256.Size]byte, error) {
 	digest := sha256.Sum256([]byte(key))

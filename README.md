@@ -39,6 +39,21 @@ curl -sS -X POST http://127.0.0.1:8080/v1/projects/example/sandboxes \
 
 创建返回 HTTP 202，不阻塞等待节点初始化。到期与删除都会发起清理，`cleanup_status` 会保留节点确认进度。节点确认物理清理完成后释放沙盒配额。没有可用节点或可用容量时，新的创建请求返回 HTTP 503。 Worker 的工作区初始化和物理回收需要节点侧接入。
 
+### 提交执行请求
+
+使用有 `execute` 权限的项目令牌向已就绪的沙盒提交命令。
+
+```sh
+curl -sS -X POST "http://127.0.0.1:8080/v1/projects/example/sandboxes/$SID/executions" \
+  -H "Authorization: Bearer $EXECNOOK_PROJECT_TOKEN" \
+  -H "Content-Type: application/json" -H "Idempotency-Key: exec-001" \
+  --data '{"argv":["go","test","./..."],"cwd":"src","timeout_seconds":120}'
+```
+
+HTTP 202 返回执行 ID、沙盒 ID 和 `queued` 状态。入队占用项目的 `queued_operations` 配额。相同项目内重放同一命令与幂等键会返回原执行 ID。输入错误的响应消息包含字段名。
+
+`cwd` 默认为工作区根目录。模板版本的 `execution_env_allowlist` 决定请求可传入的环境变量，默认为空。`execution_timeout_seconds` 是该版本允许的最长执行秒数，默认为 300。省略请求的 `timeout_seconds` 时使用该上限，实际截止时间还受沙盒到期时间约束。修改限制时预置新的模板版本。要验证入队，使用已迁移的临时库运行下文的 `TestSandboxAPIWithPostgres`。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。
@@ -127,6 +142,7 @@ psql -X -d execnook -f migrations/0007_sandbox_create_keys.sql
 psql -X -d execnook -f migrations/0008_sandbox_control_plane.sql
 psql -X -d execnook -f migrations/0009_worker_registration.sql
 psql -X -d execnook -f migrations/0010_template_versions.sql
+psql -X -d execnook -f migrations/0011_execution_requests.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
