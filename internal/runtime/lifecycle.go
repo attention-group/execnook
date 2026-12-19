@@ -34,6 +34,7 @@ import (
 // the container state is wrong, so repeating it would only bury the cause.
 type Lifecycle struct {
 	client *http.Client
+	socket string
 	policy RetryPolicy
 	sleep  func(context.Context, time.Duration) error
 }
@@ -102,6 +103,7 @@ func NewLifecycle(socketPath string, timeout time.Duration) *Lifecycle {
 	}
 	return &Lifecycle{
 		client: newUnixClient(socketPath, timeout),
+		socket: socketPath,
 		policy: DefaultRetryPolicy,
 		sleep:  sleepContext,
 	}

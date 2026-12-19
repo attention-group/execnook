@@ -170,6 +170,7 @@ type ContainerConfig struct {
 	AttachStdout bool                `json:"AttachStdout"`
 	AttachStderr bool                `json:"AttachStderr"`
 	OpenStdin    bool                `json:"OpenStdin"`
+	StdinOnce    bool                `json:"StdinOnce"`
 	Tty          bool                `json:"Tty"`
 	HostConfig   *HostConfig         `json:"HostConfig"`
 }
@@ -257,8 +258,12 @@ func BuildProfile(req ExecRequest) (*ContainerConfig, error) {
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
-		OpenStdin:    false,
-		Tty:          false,
+		// The file helper reads its request from stdin, so its stdin stays
+		// open until the attached worker half-closes the stream. An execution
+		// container is never interactive.
+		OpenStdin: req.Kind == KindFiles,
+		StdinOnce: req.Kind == KindFiles,
+		Tty:       false,
 		HostConfig: &HostConfig{
 			Runtime:        RequiredRuntime,
 			NetworkMode:    NetworkNone,

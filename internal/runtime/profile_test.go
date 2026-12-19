@@ -100,6 +100,39 @@ func TestProfileDisablesImageDefaults(t *testing.T) {
 	}
 }
 
+// TestProfileFilesHelperOpensStdin proves the file helper is the one container
+// kind whose stdin stays open for the worker to stream bytes into, while an
+// execution container remains non-interactive.
+func TestProfileFilesHelperOpensStdin(t *testing.T) {
+	req := validRequest()
+	req.Kind = KindFiles
+	req.Args = []string{"/sandbox-fs", "unpack", "imports/1"}
+	files := mustBuild(t, req)
+	if !files.OpenStdin || !files.StdinOnce {
+		t.Errorf("files helper stdin = open %v once %v, want both true", files.OpenStdin, files.StdinOnce)
+	}
+	if !files.AttachStdin || !files.AttachStdout || !files.AttachStderr {
+		t.Errorf("files helper attach flags = %v/%v/%v, want all true", files.AttachStdin, files.AttachStdout, files.AttachStderr)
+	}
+	if files.Tty {
+		t.Error("files helper must keep the multiplexed stream protocol, not a TTY")
+	}
+	if got := files.HostConfig.Runtime; got != RequiredRuntime {
+		t.Errorf("files helper runtime = %q, want %q", got, RequiredRuntime)
+	}
+	if got := files.User; got != "65532:65532" {
+		t.Errorf("files helper user = %q, want the fixed sandbox identity", got)
+	}
+	if files.HostConfig.NetworkMode != NetworkNone || !files.HostConfig.ReadonlyRootfs {
+		t.Errorf("files helper lost the isolated profile: network=%q readonly=%v", files.HostConfig.NetworkMode, files.HostConfig.ReadonlyRootfs)
+	}
+
+	exec := mustBuild(t, validRequest())
+	if exec.OpenStdin || exec.StdinOnce {
+		t.Error("an execution container must not open stdin")
+	}
+}
+
 // TestProfileJSONKeepsClearingFields guards the wire form: omitempty on Cmd or
 // Volumes would drop them and silently restore the image defaults.
 func TestProfileJSONKeepsClearingFields(t *testing.T) {

@@ -107,6 +107,7 @@ func testLifecycle(t *testing.T, socket string) *Lifecycle {
 	t.Helper()
 	return &Lifecycle{
 		client: newUnixClient(socket, 2*time.Second),
+		socket: socket,
 		policy: RetryPolicy{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond},
 		sleep:  func(context.Context, time.Duration) error { return nil },
 	}
