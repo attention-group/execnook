@@ -22,7 +22,7 @@ func (s sandboxDBService) Ready(ctx context.Context) error {
 		SELECT to_regclass('execnook_schema_migrations') IS NOT NULL AND
 			to_regclass('sandbox_renew_keys') IS NOT NULL AND to_regclass('worker_nodes') IS NOT NULL AND
 			to_regclass('worker_credentials') IS NOT NULL AND to_regclass('worker_instances') IS NOT NULL AND
-			to_regclass('execution_requests') IS NOT NULL
+			to_regclass('execution_requests') IS NOT NULL AND to_regclass('uploads') IS NOT NULL
 	`).Scan(&ready)
 	if err == nil && !ready {
 		return httpapi.ErrServiceUnavailable
@@ -31,7 +31,11 @@ func (s sandboxDBService) Ready(ctx context.Context) error {
 }
 
 func (s sandboxDBService) Authorize(ctx context.Context, projectID, bearer string) error {
-	_, allowed, err := postgres.CheckProjectServiceTokenScope(ctx, s.db, projectID, bearer, identity.ServiceTokenExecute)
+	return s.authorizeScope(ctx, projectID, bearer, identity.ServiceTokenExecute)
+}
+
+func (s sandboxDBService) authorizeScope(ctx context.Context, projectID, bearer string, scope identity.ServiceTokenScope) error {
+	_, allowed, err := postgres.CheckProjectServiceTokenScope(ctx, s.db, projectID, bearer, scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return httpapi.ErrUnauthenticated
 	}
@@ -108,6 +112,9 @@ func sweepManagedSandboxes(ctx context.Context, db *sql.DB, logger *log.Logger) 
 	for {
 		sweepCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err := postgres.ExpireManagedSandboxes(sweepCtx, db, 32)
+		if err := postgres.ExpireUploadReservations(sweepCtx, db, 32); err != nil && ctx.Err() == nil {
+			logger.Print("upload reservation expiry scan failed")
+		}
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			logger.Print("sandbox expiry scan failed")

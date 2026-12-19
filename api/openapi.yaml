@@ -281,6 +281,9 @@ paths:
     post:
       operationId: reserveUpload
       summary: Reserve workspace upload capacity
+      description: Requires the project files scope and a ready sandbox. Reserves one queued-operation slot
+        and the declared object bytes. A reservation expires after 15 minutes or at the current sandbox
+        deadline, whichever comes first. Replaying the same request returns the original session ID.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:

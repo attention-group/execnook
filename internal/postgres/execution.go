@@ -66,6 +66,7 @@ func SubmitExecution(ctx context.Context, db *sql.DB, projectID, sandboxID, key 
 		if err := tx.QueryRowContext(ctx, `
 			SELECT EXISTS (SELECT 1 FROM sandbox_create_keys WHERE project_id=$1 AND key_hash=$2)
 			    OR EXISTS (SELECT 1 FROM sandbox_renew_keys WHERE project_id=$1 AND key_hash=$2)
+			    OR EXISTS (SELECT 1 FROM uploads WHERE project_id=$1 AND key_hash=$2)
 		`, projectID, keyHash).Scan(&used); err != nil {
 			return "", err
 		}

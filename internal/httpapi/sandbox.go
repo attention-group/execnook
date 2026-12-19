@@ -59,6 +59,7 @@ var (
 	ErrStateConflict       = &apiError{http.StatusConflict, "state_conflict", "The resource state prevents this action."}
 	ErrIdempotencyConflict = &apiError{http.StatusConflict, "idempotency_conflict", "The idempotency key was used with different input."}
 	ErrResourceExpired     = &apiError{http.StatusGone, "resource_expired", "The requested resource has expired."}
+	ErrUploadTooLarge      = &apiError{http.StatusUnprocessableEntity, "workspace_error", "The upload exceeds the sandbox workspace capacity."}
 	ErrQuotaExceeded       = &apiError{http.StatusTooManyRequests, "quota_exceeded", "The project quota prevents this action."}
 	ErrServiceUnavailable  = &apiError{http.StatusServiceUnavailable, "service_unavailable", "The service cannot accept the request right now."}
 
@@ -86,25 +87,28 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 	routes := sandboxRoutes{service: service}
 	mux := newProbeMux(service.Ready)
 	const collection = "/v1/projects/{projectID}/sandboxes"
-	mux.HandleFunc("POST "+collection, routes.authorized(routes.create))
-	mux.HandleFunc("GET "+collection, routes.authorized(routes.list))
-	mux.HandleFunc("GET "+collection+"/{id}", routes.authorized(routes.get))
-	mux.HandleFunc("POST "+collection+"/{id}/renew", routes.authorized(routes.renew))
-	mux.HandleFunc("DELETE "+collection+"/{id}", routes.authorized(routes.delete))
+	mux.HandleFunc("POST "+collection, authorizeProject(routes.service.Authorize, routes.create))
+	mux.HandleFunc("GET "+collection, authorizeProject(routes.service.Authorize, routes.list))
+	mux.HandleFunc("GET "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.get))
+	mux.HandleFunc("POST "+collection+"/{id}/renew", authorizeProject(routes.service.Authorize, routes.renew))
+	mux.HandleFunc("DELETE "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.delete))
 	if executions, ok := service.(executionService); ok {
-		mux.HandleFunc("POST "+collection+"/{id}/executions", routes.authorized(executionRoutes{service: executions}.submit))
+		mux.HandleFunc("POST "+collection+"/{id}/executions", authorizeProject(routes.service.Authorize, executionRoutes{service: executions}.submit))
+	}
+	if uploads, ok := service.(uploadService); ok {
+		mux.HandleFunc("POST "+collection+"/{id}/uploads", authorizeProject(uploads.AuthorizeFiles, uploadRoutes{service: uploads}.reserve))
 	}
 	return mux
 }
 
-func (h sandboxRoutes) authorized(next http.HandlerFunc) http.HandlerFunc {
+func authorizeProject(authorize func(context.Context, string, string) error, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		bearer, ok := bearerCredential(r)
 		if !ok {
 			writeAPIError(w, ErrUnauthenticated)
 			return
 		}
-		if err := h.service.Authorize(r.Context(), r.PathValue("projectID"), bearer); err != nil {
+		if err := authorize(r.Context(), r.PathValue("projectID"), bearer); err != nil {
 			writeAPIError(w, err)
 			return
 		}

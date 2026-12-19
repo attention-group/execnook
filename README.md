@@ -54,6 +54,12 @@ HTTP 202 返回执行 ID、沙盒 ID 和 `queued` 状态。入队占用项目的
 
 `cwd` 默认为工作区根目录。模板版本的 `execution_env_allowlist` 决定请求可传入的环境变量，默认为空。`execution_timeout_seconds` 是该版本允许的最长执行秒数，默认为 300。省略请求的 `timeout_seconds` 时使用该上限，实际截止时间还受沙盒到期时间约束。修改限制时预置新的模板版本。要验证入队，使用已迁移的临时库运行下文的 `TestSandboxAPIWithPostgres`。
 
+### 预留上传会话
+
+向 `POST /v1/projects/{projectID}/sandboxes/{id}/uploads` 发送 JSON，字段为 `path`、`kind`（`file` 或 `archive`）、`size_bytes` 和小写十六进制 `sha256`。请求需要带有 `files` 权限的项目令牌，目标沙盒须处于就绪状态。
+
+HTTP 201 返回会话 ID、状态和到期时间。申请同时预留项目的 `object_bytes` 和一个 `queued_operations` 名额。空文件只占排队名额。额度不足返回 HTTP 429。会话最长有效 15 分钟，且不会超过申请时的沙盒期限。服务定期释放过期会话的额度。相同 `Idempotency-Key` 和请求返回同一会话。当前端点提供会话申请。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。
@@ -117,6 +123,14 @@ go test -count=1 -run '^TestNode(Reclaim|Reconcile)' -v ./internal/workspace/
 
 这些用例检查挂载期间拒绝回收、解除挂载后释放配额、续做中断的清理，以及隔离未跟踪的目录。容器存活检查使用测试替身。
 
+在同一 XFS 测试卷上验证 Worker 初始化与删除清理。初始化检查真实 XFS 限额。删除清理还需要配置 Docker Engine 和 runsc，并在节点上预置镜像。
+
+```sh
+EXECNOOK_XFS_ROOT=/srv/execnook-workspaces-test \
+EXECNOOK_NODE_SOCKET=/var/run/docker.sock \
+go test -count=1 -run '^TestNode(InitJob|Cleanup)' -v ./internal/worker/
+```
+
 ## 回收超过截止时间的容器
 
 在配置好 Docker 与 `runsc` 的节点上，使用与 Worker 相同的节点 ID 和截止记录目录。执行一次扫描会尝试结束已到期的本节点容器，并报告收集到的退出码。扫描默认执行一次。发生错误或有容器无法确认已结束时，命令返回非零退出码。
@@ -143,6 +157,7 @@ psql -X -d execnook -f migrations/0008_sandbox_control_plane.sql
 psql -X -d execnook -f migrations/0009_worker_registration.sql
 psql -X -d execnook -f migrations/0010_template_versions.sql
 psql -X -d execnook -f migrations/0011_execution_requests.sql
+psql -X -d execnook -f migrations/0012_upload_reservations.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
@@ -166,6 +181,8 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 创建请求幂等记录的集成测试覆盖并发重放、跨项目隔离、请求内容冲突与事务回滚。
 
 数据库已初始化时，可以在设置 `EXECNOOK_TEST_POSTGRES_DSN` 后，用 `go test -count=1 -run TestSandboxAPIWithPostgres ./cmd/sandboxd` 验证沙盒 API 和 PostgreSQL 的集成。测试使用临时项目和模拟节点回执。
+
+在已迁移的临时库上设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -run TestUploadAPIWithPostgres ./cmd/sandboxd` 验证上传申请、项目隔离、幂等、并发额度和过期释放。
 
 ## 验证 S3 传输与对象写入核对
 
