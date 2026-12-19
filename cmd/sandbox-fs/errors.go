@@ -42,6 +42,9 @@ var (
 	ErrResourceExceeded = errors.New("workspace resource limit exceeded")
 	// ErrNotFound is a requested path that does not exist.
 	ErrNotFound = errors.New("path not found")
+	// ErrContentMismatch is a staged stream whose length or SHA-256 differs
+	// from the values the import declared. Nothing was published.
+	ErrContentMismatch = errors.New("content mismatch")
 )
 
 // Exit codes of the helper process.
@@ -55,6 +58,7 @@ const (
 	exitResource    = 7
 	exitIO          = 8
 	exitNotFound    = 9
+	exitMismatch    = 10
 )
 
 // exitCode maps an error to the process exit code.
@@ -76,6 +80,8 @@ func exitCode(err error) int {
 		return exitResource
 	case errors.Is(err, ErrNotFound):
 		return exitNotFound
+	case errors.Is(err, ErrContentMismatch):
+		return exitMismatch
 	default:
 		return exitIO
 	}

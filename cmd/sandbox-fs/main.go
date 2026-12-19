@@ -14,6 +14,9 @@
 //	sandbox-fs read <path>
 //	sandbox-fs write <path>      (bytes are read from stdin)
 //	sandbox-fs unpack <target>   (a tar stream is read from stdin)
+//	sandbox-fs import-file <target> <staging> <sha256> <size>
+//	sandbox-fs import-archive <target> <staging> <sha256> <size>
+//	sandbox-fs discard <path>
 //
 // Exit codes:
 //
@@ -27,6 +30,7 @@
 //	7  workspace quota or disk full
 //	8  input/output failure
 //	9  path not found
+//	10 staged content length or digest mismatch (nothing published)
 package main
 
 import (
@@ -69,7 +73,7 @@ func runAt(rootPath string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	}
 	defer root.Close()
 
-	err = execute(root, args, stdin, stdout)
+	err = execute(rootPath, root, args, stdin, stdout)
 	if err != nil {
 		fmt.Fprintf(stderr, "sandbox-fs: %v\n", err)
 	}
@@ -77,8 +81,20 @@ func runAt(rootPath string, args []string, stdin io.Reader, stdout, stderr io.Wr
 }
 
 // execute dispatches a validated command against the workspace root.
-func execute(root *os.Root, args []string, stdin io.Reader, stdout io.Writer) error {
+func execute(rootPath string, root *os.Root, args []string, stdin io.Reader, stdout io.Writer) error {
 	command := args[0]
+	switch command {
+	case "import-file", "import-archive":
+		parsed, err := parseImportArgs(args[1:])
+		if err != nil {
+			return err
+		}
+		if command == "import-file" {
+			return importFile(root, rootPath, parsed, stdin)
+		}
+		return importArchive(root, rootPath, parsed, stdin)
+	}
+
 	if len(args) != 2 {
 		return fmt.Errorf("%w: %s takes exactly one path argument", ErrUsage, command)
 	}
@@ -96,6 +112,8 @@ func execute(root *os.Root, args []string, stdin io.Reader, stdout io.Writer) er
 	case "unpack":
 		_, err := Unpack(root, rel, stdin, UnpackOptions{})
 		return err
+	case "discard":
+		return discardWorkspacePath(root, rel)
 	default:
 		return fmt.Errorf("%w: unknown command %q", ErrUsage, command)
 	}
@@ -107,6 +125,9 @@ func usageText() string {
   sandbox-fs read <path>
   sandbox-fs write <path>      write stdin to the file
   sandbox-fs unpack <target>   unpack a tar stream from stdin into a new directory
+  sandbox-fs import-file <target> <staging> <sha256> <size>
+  sandbox-fs import-archive <target> <staging> <sha256> <size>
+  sandbox-fs discard <path>    remove a staging path left by an interrupted import
 
 Paths are relative to ` + workspaceRoot + `; symbolic links are rejected.`
 }
