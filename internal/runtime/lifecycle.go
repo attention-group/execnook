@@ -352,16 +352,41 @@ type ContainerInfo struct {
 	State      ContainerState    `json:"State"`
 }
 
-// ContainerDetails is the inspected configuration subset.
+// ContainerDetails is the inspected configuration subset. Beyond the labels
+// it keeps the fields an execution's confirmed profile is checked against:
+// the identity, entrypoint, working directory and environment the engine
+// actually recorded for the container.
 type ContainerDetails struct {
-	Labels map[string]string `json:"Labels"`
+	Labels     map[string]string `json:"Labels"`
+	Image      string            `json:"Image"`
+	User       string            `json:"User"`
+	Env        []string          `json:"Env"`
+	Entrypoint []string          `json:"Entrypoint"`
+	Cmd        []string          `json:"Cmd"`
+	WorkingDir string            `json:"WorkingDir"`
+	OpenStdin  bool              `json:"OpenStdin"`
+	StdinOnce  bool              `json:"StdinOnce"`
 }
 
 // ContainerHostView is the inspected host-configuration subset. Runtime proves
-// the container actually ran on gVisor rather than the default runtime.
+// the container actually ran on gVisor rather than the default runtime; the
+// rest lets a node confirmation read back the isolation and resource fields
+// the profile asked for instead of trusting that the request was honoured.
 type ContainerHostView struct {
-	Runtime     string `json:"Runtime"`
-	NetworkMode string `json:"NetworkMode"`
+	Runtime        string            `json:"Runtime"`
+	NetworkMode    string            `json:"NetworkMode"`
+	ReadonlyRootfs bool              `json:"ReadonlyRootfs"`
+	Privileged     bool              `json:"Privileged"`
+	CapDrop        []string          `json:"CapDrop"`
+	SecurityOpt    []string          `json:"SecurityOpt"`
+	Memory         int64             `json:"Memory"`
+	MemorySwap     int64             `json:"MemorySwap"`
+	NanoCpus       int64             `json:"NanoCpus"`
+	PidsLimit      int64             `json:"PidsLimit"`
+	Init           *bool             `json:"Init"`
+	AutoRemove     bool              `json:"AutoRemove"`
+	Binds          []string          `json:"Binds"`
+	Tmpfs          map[string]string `json:"Tmpfs"`
 }
 
 // ContainerState is the inspected state subset. ExitCode is only meaningful

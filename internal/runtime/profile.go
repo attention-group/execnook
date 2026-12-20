@@ -43,8 +43,13 @@ const (
 	// zero value as "unlimited".
 	DefaultNanoCPUs    int64 = 1_000_000_000 // one CPU
 	DefaultMemoryBytes int64 = 512 << 20     // 512 MiB
-	DefaultPidsLimit   int64 = 256
-	DefaultTmpfsBytes  int64 = 64 << 20 // 64 MiB of /tmp
+	// DefaultPidsLimit leaves runsc room for its own sandbox processes as well
+	// as the command. Measured on runsc 20261102.0 (linux/amd64): a limit of 8
+	// to 24 prevented the sandbox from starting at all, 32 failed to exec the
+	// entrypoint (docker-init EAGAIN) and 64 started, so callers must not
+	// lower a PidsLimit to the thread count they expect the command to need.
+	DefaultPidsLimit  int64 = 256
+	DefaultTmpfsBytes int64 = 64 << 20 // 64 MiB of /tmp
 )
 
 // Trusted labels identify a container to the local worker during reconciliation.
