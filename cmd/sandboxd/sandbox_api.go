@@ -9,11 +9,13 @@ import (
 
 	"github.com/attention-group/execnook/internal/httpapi"
 	"github.com/attention-group/execnook/internal/identity"
+	"github.com/attention-group/execnook/internal/objectstore"
 	"github.com/attention-group/execnook/internal/postgres"
 )
 
 type sandboxDBService struct {
-	db *sql.DB
+	db      *sql.DB
+	uploads *objectstore.Client
 }
 
 func (s sandboxDBService) Ready(ctx context.Context) error {

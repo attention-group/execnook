@@ -13,7 +13,6 @@ import (
 )
 
 const uploadBytesQuota = "object_bytes"
-const uploadReservationTTL = 15 * time.Minute
 
 var ErrUploadTooLarge = errors.New("upload exceeds sandbox workspace capacity")
 
@@ -94,7 +93,7 @@ func ReserveUpload(ctx context.Context, db *sql.DB, projectID, sandboxID, key st
 	if _, err := rand.Read(randomID[:]); err != nil {
 		return upload.Session{}, err
 	}
-	session := upload.Session{ID: "upl_" + hex.EncodeToString(randomID[:]), Status: "reserved", ExpiresAt: now.Add(uploadReservationTTL)}
+	session := upload.Session{ID: "upl_" + hex.EncodeToString(randomID[:]), Status: "reserved", ExpiresAt: now.Add(upload.ReservationTTL)}
 	if deadline.Valid && deadline.Time.Before(session.ExpiresAt) {
 		session.ExpiresAt = deadline.Time
 	}
@@ -136,7 +135,8 @@ func expireUploadReservation(ctx context.Context, db *sql.DB) (bool, error) {
 	var projectID, id string
 	err = tx.QueryRowContext(ctx, `
 		UPDATE uploads SET status='expired' WHERE (project_id,id) = (
-			SELECT project_id,id FROM uploads WHERE status='reserved' AND expires_at <= statement_timestamp()
+			SELECT project_id,id FROM uploads
+			WHERE status='reserved' AND object_key IS NULL AND expires_at <= statement_timestamp()
 			ORDER BY expires_at, project_id, id LIMIT 1 FOR UPDATE SKIP LOCKED
 		)
 		RETURNING project_id,id

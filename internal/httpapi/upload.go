@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"io"
+	"mime"
 	"net/http"
+	"time"
 
 	"github.com/attention-group/execnook/internal/upload"
 )
@@ -10,10 +13,30 @@ import (
 type uploadService interface {
 	AuthorizeFiles(ctx context.Context, projectID, bearer string) error
 	ReserveUpload(ctx context.Context, projectID, sandboxID, key string, request upload.Request) (upload.Session, error)
+	PutUploadContent(ctx context.Context, projectID, sandboxID, uploadID string, length int64, body io.Reader) error
 }
 
 type uploadRoutes struct {
 	service uploadService
+}
+
+func (h uploadRoutes) putContent(w http.ResponseWriter, r *http.Request) {
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || contentType != "application/octet-stream" {
+		writeAPIError(w, &apiError{http.StatusUnsupportedMediaType, "unsupported_media_type", "The request body must be application/octet-stream."})
+		return
+	}
+	controller := http.NewResponseController(w)
+	if controller.SetReadDeadline(time.Now().Add(upload.ReservationTTL)) == nil {
+		defer controller.SetReadDeadline(time.Time{})
+	}
+	err = h.service.PutUploadContent(r.Context(), r.PathValue("projectID"), r.PathValue("id"),
+		r.PathValue("uploadID"), r.ContentLength, r.Body)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h uploadRoutes) reserve(w http.ResponseWriter, r *http.Request) {

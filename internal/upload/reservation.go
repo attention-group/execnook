@@ -12,6 +12,8 @@ import (
 var ErrInvalidReservation = errors.New("invalid upload reservation")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
+const ReservationTTL = 15 * time.Minute
+
 type Request struct {
 	Path      string
 	Kind      string

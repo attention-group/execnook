@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +18,7 @@ import (
 
 	"github.com/attention-group/execnook/internal/httpapi"
 	"github.com/attention-group/execnook/internal/identity"
+	"github.com/attention-group/execnook/internal/objectstore"
 	"github.com/attention-group/execnook/internal/postgres"
 	"github.com/attention-group/execnook/internal/upload"
 )
@@ -162,4 +167,91 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 		t.Fatalf("expired replay: %+v, %v", replayed, err)
 	}
 	expect(call(project, "one", files, "rollback", body), 201)
+
+	t.Run("content", func(t *testing.T) {
+		if os.Getenv("EXECNOOK_TEST_UPLOAD_S3") == "" {
+			t.Skip("set EXECNOOK_TEST_UPLOAD_S3 and point S3 settings to a disposable existing bucket")
+		}
+		region := os.Getenv("EXECNOOK_S3_REGION")
+		if region == "" {
+			region = "us-east-1"
+		}
+		store, err := objectstore.New(objectstore.Config{
+			Endpoint: os.Getenv("EXECNOOK_S3_ENDPOINT"), Region: region, Bucket: os.Getenv("EXECNOOK_S3_BUCKET"),
+			AccessKey: os.Getenv("EXECNOOK_S3_ACCESS_KEY"), SecretKey: os.Getenv("EXECNOOK_S3_SECRET_KEY"),
+			SessionToken: os.Getenv("EXECNOOK_S3_SESSION_TOKEN"), Prefix: project, PathStyle: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler = httpapi.NewSandboxHandler(sandboxDBService{db: db, uploads: store})
+		exec(`UPDATE project_quota_limits SET maximum=16777216 WHERE project_id=$1 AND resource='object_bytes'`, project)
+		exec("UPDATE sandboxes SET workspace_bytes=16777216 WHERE project_id=$1", project)
+		data := bytes.Repeat([]byte("abcdef"), 1<<20)
+		digest := fmt.Sprintf("%x", sha256.Sum256(data))
+		w := call(project, "one", files, "content",
+			fmt.Sprintf(`{"path":"src/content","kind":"file","size_bytes":%d,"sha256":%q}`, len(data), digest))
+		expect(w, 201)
+		var session upload.Session
+		if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil {
+			t.Fatal(err)
+		}
+		put := func(sandbox, token string, body io.Reader) *httptest.ResponseRecorder {
+			req := httptest.NewRequest("PUT", "/v1/projects/"+project+"/sandboxes/"+sandbox+"/uploads/"+session.ID+"/content", body).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/octet-stream")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			return w
+		}
+		object := func() (status string, key sql.NullString) {
+			t.Helper()
+			if err := db.QueryRowContext(ctx, "SELECT status,object_key FROM uploads WHERE project_id=$1 AND id=$2",
+				project, session.ID).Scan(&status, &key); err != nil {
+				t.Fatal(err)
+			}
+			return status, key
+		}
+		expect(put("one", execute, bytes.NewReader(data)), 403)
+		expect(put("two", files, bytes.NewReader(data)), 404)
+		expect(put("one", files, bytes.NewReader(append(bytes.Clone(data), '!'))), 413)
+		expect(put("one", files, io.MultiReader(bytes.NewReader(data), strings.NewReader("!"))), 413)
+		expect(put("one", files, bytes.NewReader(data[:10])), 400)
+		var abortedKey string
+		interrupted := readFunc(func([]byte) (int, error) {
+			_, key := object()
+			abortedKey = key.String
+			expect(put("one", files, bytes.NewReader(data)), 409)
+			return 0, io.ErrUnexpectedEOF
+		})
+		expect(put("one", files, io.MultiReader(bytes.NewReader(data), interrupted)), 400)
+		if _, err := store.Stat(ctx, abortedKey); !errors.Is(err, objectstore.ErrObjectNotFound) {
+			t.Fatalf("interrupted object published: %v", err)
+		}
+		if open, err := store.ListIncompleteUploads(ctx, abortedKey); err != nil || len(open) != 0 {
+			t.Fatalf("multipart abort: %v, %v", open, err)
+		}
+		wrong := bytes.Clone(data)
+		wrong[len(wrong)-1] ^= 1
+		expect(put("one", files, bytes.NewReader(wrong)), 400)
+		expect(put("one", files, bytes.NewReader(data)), 204)
+		expect(put("one", files, bytes.NewReader(data)), 409)
+		status, key := object()
+		if status != "received" || !key.Valid {
+			t.Fatalf("received upload = %s, %v", status, key)
+		}
+		t.Cleanup(func() {
+			if _, err := store.Delete(context.Background(), key.String); err != nil {
+				t.Error(err)
+			}
+		})
+		result, err := store.Download(ctx, key.String, io.Discard, objectstore.DownloadOptions{ExpectedSHA256: digest})
+		if err != nil || !result.Verified || result.Size != int64(len(data)) {
+			t.Fatalf("stored object = %+v, %v", result, err)
+		}
+	})
 }
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }

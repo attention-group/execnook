@@ -342,7 +342,8 @@ paths:
       operationId: putUploadContent
       summary: Stream upload content
       description: The API enforces the reservation and verifies the byte count and SHA-256 while reading
-        the stream.
+        the stream. A verified object is staged and the session becomes received. An active or
+        received session rejects another write.
       requestBody:
         required: true
         content:
@@ -352,7 +353,7 @@ paths:
               format: binary
       responses:
         '204':
-          description: Success.
+          description: Content verified and staged.
         '400': {$ref: '#/components/responses/Error400'}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}

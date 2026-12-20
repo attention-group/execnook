@@ -4,7 +4,7 @@ ExecNook 是一个开发中的代码执行沙盒，使用 Go、Docker Engine 和
 
 ## 本地运行
 
-需要 Go 1.22 或更高版本。在仓库目录运行服务。
+需要 Go 1.24.0 或更高版本。在仓库目录运行服务。
 
 ```sh
 go run ./cmd/sandboxd api
@@ -58,7 +58,20 @@ HTTP 202 返回执行 ID、沙盒 ID 和 `queued` 状态。入队占用项目的
 
 向 `POST /v1/projects/{projectID}/sandboxes/{id}/uploads` 发送 JSON，字段为 `path`、`kind`（`file` 或 `archive`）、`size_bytes` 和小写十六进制 `sha256`。请求需要带有 `files` 权限的项目令牌，目标沙盒须处于就绪状态。
 
-HTTP 201 返回会话 ID、状态和到期时间。申请同时预留项目的 `object_bytes` 和一个 `queued_operations` 名额。空文件只占排队名额。额度不足返回 HTTP 429。会话最长有效 15 分钟，且不会超过申请时的沙盒期限。服务定期释放过期会话的额度。相同 `Idempotency-Key` 和请求返回同一会话。当前端点提供会话申请。
+HTTP 201 返回会话 ID、状态和到期时间。申请同时预留项目的 `object_bytes` 和一个 `queued_operations` 名额。空文件只占排队名额。额度不足返回 HTTP 429。会话最长有效 15 分钟，且不会超过申请时的沙盒期限。服务定期释放未开始写入对象的过期会话额度。相同 `Idempotency-Key` 和请求返回同一会话。
+
+### 上传暂存内容
+
+给 API 配置已创建的 S3 兼容桶。设置 `EXECNOOK_S3_ENDPOINT`、`EXECNOOK_S3_BUCKET`、`EXECNOOK_S3_ACCESS_KEY` 和 `EXECNOOK_S3_SECRET_KEY`。API 使用路径式寻址，`EXECNOOK_S3_REGION` 默认为 `us-east-1`，可用 `EXECNOOK_S3_PREFIX` 设置桶内前缀。临时凭据通过 `EXECNOOK_S3_SESSION_TOKEN` 提供。HTTPS 用于远程服务，环回地址可以使用 HTTP。
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' -X PUT \
+  "http://127.0.0.1:8080/v1/projects/example/sandboxes/$SID/uploads/$UPLOAD_ID/content" \
+  -H "Authorization: Bearer $EXECNOOK_PROJECT_TOKEN" \
+  -H 'Content-Type: application/octet-stream' --data-binary @payload.bin
+```
+
+内容符合预留长度和 SHA-256 时返回 HTTP 204，并将会话标为 `received`。重复写入已接收会话返回 HTTP 409。超出预留字节数返回 HTTP 413。长度或摘要不符且分段清理成功时，可在原会话期限内重试。若存储写入结果未知，保留对象键和额度供核对。收到的对象暂存在桶内。
 
 ## Worker 注册与容量上报
 
@@ -131,6 +144,22 @@ EXECNOOK_NODE_SOCKET=/var/run/docker.sock \
 go test -count=1 -run '^TestNode(InitJob|Cleanup)' -v ./internal/worker/
 ```
 
+## 构建和验证沙盒文件助手
+
+在仓库根目录构建镜像，并将其放到运行测试的 Linux amd64 节点。
+
+```sh
+docker build --platform linux/amd64 -f images/sandbox-fs/Dockerfile -t execnook/sandbox-fs:1 .
+```
+
+在配置 Docker Engine、runsc 和专用 XFS 测试卷的节点上，以 root 运行文件助手与原子导入测试。省略 `EXECNOOK_NODE_SOCKET` 和 `EXECNOOK_FS_IMAGE` 时，分别使用 `/var/run/docker.sock` 和 `execnook/sandbox-fs:1`。
+
+```sh
+export EXECNOOK_XFS_ROOT=/srv/execnook-workspaces-test
+go test -count=1 -run '^TestNodeFileHelper' -v ./cmd/sandbox-fs/
+go test -count=1 -run '^TestNodeAtomicImports$' -v ./internal/files/
+```
+
 ## 回收超过截止时间的容器
 
 在配置好 Docker 与 `runsc` 的节点上，使用与 Worker 相同的节点 ID 和截止记录目录。执行一次扫描会尝试结束已到期的本节点容器，并报告收集到的退出码。扫描默认执行一次。发生错误或有容器无法确认已结束时，命令返回非零退出码。
@@ -158,6 +187,7 @@ psql -X -d execnook -f migrations/0009_worker_registration.sql
 psql -X -d execnook -f migrations/0010_template_versions.sql
 psql -X -d execnook -f migrations/0011_execution_requests.sql
 psql -X -d execnook -f migrations/0012_upload_reservations.sql
+psql -X -d execnook -f migrations/0013_upload_content.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
@@ -195,3 +225,9 @@ go test -count=1 -run '^TestIntegration(AgainstAS3Service|ReconcileObjectWrites)
 ```
 
 `EXECNOOK_S3_REGION` 默认为 `us-east-1`。未设置 `EXECNOOK_S3_ENDPOINT` 时会跳过这两项测试。传输测试覆盖分段上传、下载摘要校验、超限中止和传输限速。写入核对使用真实对象存储与测试记录库，覆盖确认已提交对象、重试缺失对象和清理过期写入。
+
+验证上传 HTTP 接口时，将 S3 配置指向已创建的专用测试桶，并指定已迁移的临时数据库。
+
+```sh
+EXECNOOK_TEST_UPLOAD_S3=1 go test -race -count=1 -run '^TestUploadAPIWithPostgres$' -v ./cmd/sandboxd/
+```

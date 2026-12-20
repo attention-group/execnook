@@ -60,6 +60,7 @@ var (
 	ErrIdempotencyConflict = &apiError{http.StatusConflict, "idempotency_conflict", "The idempotency key was used with different input."}
 	ErrResourceExpired     = &apiError{http.StatusGone, "resource_expired", "The requested resource has expired."}
 	ErrUploadTooLarge      = &apiError{http.StatusUnprocessableEntity, "workspace_error", "The upload exceeds the sandbox workspace capacity."}
+	ErrUploadBodyTooLarge  = &apiError{http.StatusRequestEntityTooLarge, "body_too_large", "The body exceeds the upload reservation."}
 	ErrQuotaExceeded       = &apiError{http.StatusTooManyRequests, "quota_exceeded", "The project quota prevents this action."}
 	ErrServiceUnavailable  = &apiError{http.StatusServiceUnavailable, "service_unavailable", "The service cannot accept the request right now."}
 
@@ -96,7 +97,9 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 		mux.HandleFunc("POST "+collection+"/{id}/executions", authorizeProject(routes.service.Authorize, executionRoutes{service: executions}.submit))
 	}
 	if uploads, ok := service.(uploadService); ok {
-		mux.HandleFunc("POST "+collection+"/{id}/uploads", authorizeProject(uploads.AuthorizeFiles, uploadRoutes{service: uploads}.reserve))
+		upload := uploadRoutes{service: uploads}
+		mux.HandleFunc("POST "+collection+"/{id}/uploads", authorizeProject(uploads.AuthorizeFiles, upload.reserve))
+		mux.HandleFunc("PUT "+collection+"/{id}/uploads/{uploadID}/content", authorizeProject(uploads.AuthorizeFiles, upload.putContent))
 	}
 	return mux
 }
