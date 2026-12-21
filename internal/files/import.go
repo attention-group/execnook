@@ -243,6 +243,9 @@ type Importer struct {
 	// random generates staging names; nil means crypto/rand.Reader. Tests
 	// replace it to obtain deterministic paths.
 	random io.Reader
+	// journal, when set, records each attempt with its staging path before the
+	// helper starts so a worker crash leaves enough behind for recovery.
+	journal *RecoveryJournal
 }
 
 // NewImporter builds an importer around a configured file helper.
@@ -253,8 +256,37 @@ func NewImporter(helper *Helper) (*Importer, error) {
 	return &Importer{helper: helper}, nil
 }
 
+// NewImporterWithJournal builds an importer that records every attempt in the
+// journal before its helper container is created and forgets it once the
+// attempt reached a conclusive outcome. An attempt whose record cannot be made
+// durable does not start.
+func NewImporterWithJournal(helper *Helper, journal *RecoveryJournal) (*Importer, error) {
+	if journal == nil {
+		return nil, errors.New("files: a recovery journal is required")
+	}
+	importer, err := NewImporter(helper)
+	if err != nil {
+		return nil, err
+	}
+	importer.journal = journal
+	return importer, nil
+}
+
 // Helper returns the file helper the importer runs on.
 func (im *Importer) Helper() *Helper { return im.helper }
+
+// Journal returns the recovery journal of the importer, or nil.
+func (im *Importer) Journal() *RecoveryJournal { return im.journal }
+
+// forget removes the attempt's journal record once its outcome is conclusive.
+// A failure is not fatal: a stale record only makes recovery re-classify the
+// same attempt, which is idempotent.
+func (im *Importer) forget(taskID string, attempt int) {
+	if im.journal == nil {
+		return
+	}
+	_ = im.journal.Remove(taskID, attempt)
+}
 
 // stagingPathFor assigns the random workspace path of one operation. The
 // path is a sibling of the target (same directory, so the publish is a rename
@@ -310,6 +342,17 @@ func (im *Importer) Import(ctx context.Context, req ImportRequest, body io.Reade
 	}
 	result.StagingPath = staging
 
+	// The staging path and the attempt identity must be durable before the
+	// helper can touch the workspace; otherwise a crash would leave staged
+	// data no one could attribute or reclaim.
+	if im.journal != nil {
+		record := req
+		record.StagingPath = staging
+		if err := im.journal.Record(record); err != nil {
+			return result, fmt.Errorf("files: import %s: cannot record the attempt before starting: %w", req.Target, err)
+		}
+	}
+
 	command := "import-file"
 	if req.Kind == ImportArchive {
 		command = "import-archive"
@@ -324,13 +367,19 @@ func (im *Importer) Import(ctx context.Context, req ImportRequest, body io.Reade
 		// container is gone, but a partially staged path may remain, so try to
 		// discard it on a context detached from the failed operation. Any
 		// leftover is reconciled by import recovery.
-		_ = im.discardStaging(req, staging)
+		if discardErr := im.discardStaging(req, staging); discardErr == nil {
+			im.forget(req.TaskID, req.Attempt)
+		}
 		return result, fmt.Errorf("files: import %s: %w", req.Target, runErr)
 	}
 	if runResult.ExitCode == 0 {
 		result.Published = true
+		im.forget(req.TaskID, req.Attempt)
 		return result, nil
 	}
+	// The helper removed its staging path and reported a classified failure, so
+	// nothing remains for recovery.
+	im.forget(req.TaskID, req.Attempt)
 	return result, classifyImportExit(runResult.ExitCode, runResult.Stderr)
 }
 
