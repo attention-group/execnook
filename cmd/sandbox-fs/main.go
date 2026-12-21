@@ -13,6 +13,7 @@
 //
 //	sandbox-fs read <path>
 //	sandbox-fs write <path>      (bytes are read from stdin)
+//	sandbox-fs pack <path>       (a tar stream is written to stdout)
 //	sandbox-fs unpack <target>   (a tar stream is read from stdin)
 //	sandbox-fs import-file <target> <staging> <sha256> <size>
 //	sandbox-fs import-archive <target> <staging> <sha256> <size>
@@ -109,6 +110,9 @@ func execute(rootPath string, root *os.Root, args []string, stdin io.Reader, std
 	case "write":
 		_, err := writeWorkspaceFile(root, rel, stdin)
 		return err
+	case "pack":
+		_, err := Pack(root, rel, stdout, PackOptions{})
+		return err
 	case "unpack":
 		_, err := Unpack(root, rel, stdin, UnpackOptions{})
 		return err
@@ -124,6 +128,7 @@ func usageText() string {
 	return `usage:
   sandbox-fs read <path>
   sandbox-fs write <path>      write stdin to the file
+  sandbox-fs pack <path>       write a tar archive of the file or directory to stdout
   sandbox-fs unpack <target>   unpack a tar stream from stdin into a new directory
   sandbox-fs import-file <target> <staging> <sha256> <size>
   sandbox-fs import-archive <target> <staging> <sha256> <size>

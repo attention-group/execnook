@@ -108,8 +108,21 @@ func NewHelper(opts HelperOptions) (*Helper, error) {
 func (h *Helper) Image() string { return h.image }
 
 // Request builds the container request for one helper attempt: a KindFiles
-// execution of the helper binary with the given operation arguments.
+// execution of the helper binary with the given operation arguments. The
+// workspace is mounted read-write; write paths (imports and recovery cleanup)
+// use it.
 func (h *Helper) Request(taskID string, attempt int, workspace string, args []string) (runtime.ExecRequest, error) {
+	return h.request(taskID, attempt, workspace, args, false)
+}
+
+// RequestReadOnly is Request with the workspace bind-mounted read-only. Read
+// paths (exports) use it so a helper run cannot change workspace files even if
+// the command it runs would try to write.
+func (h *Helper) RequestReadOnly(taskID string, attempt int, workspace string, args []string) (runtime.ExecRequest, error) {
+	return h.request(taskID, attempt, workspace, args, true)
+}
+
+func (h *Helper) request(taskID string, attempt int, workspace string, args []string, readOnly bool) (runtime.ExecRequest, error) {
 	if len(args) == 0 {
 		return runtime.ExecRequest{}, errors.New("files: a helper command is required")
 	}
@@ -129,6 +142,7 @@ func (h *Helper) Request(taskID string, attempt int, workspace string, args []st
 		Image:     h.image,
 		Args:      argv,
 		Workspace: workspace,
+		ReadOnly:  readOnly,
 		Limits:    h.limits,
 	}, nil
 }
@@ -157,8 +171,20 @@ type HelperResult struct {
 // may be nil to discard the data (the byte counts are still reported). The
 // container is always stopped and removed before Run returns.
 func (h *Helper) Run(ctx context.Context, taskID string, attempt int, workspace string, args []string, stdin io.Reader, stdout, stderr io.Writer) (HelperResult, error) {
+	return h.run(ctx, taskID, attempt, workspace, args, stdin, stdout, stderr, false)
+}
+
+// RunReadOnly is Run with the workspace bind-mounted read-only. It is the
+// entry point of read paths such as workspace exports; the container still
+// uses the identical isolated profile (runsc, no network, non-root, read-only
+// root filesystem), only the workspace mount mode differs.
+func (h *Helper) RunReadOnly(ctx context.Context, taskID string, attempt int, workspace string, args []string, stdin io.Reader, stdout, stderr io.Writer) (HelperResult, error) {
+	return h.run(ctx, taskID, attempt, workspace, args, stdin, stdout, stderr, true)
+}
+
+func (h *Helper) run(ctx context.Context, taskID string, attempt int, workspace string, args []string, stdin io.Reader, stdout, stderr io.Writer, readOnly bool) (HelperResult, error) {
 	var result HelperResult
-	request, err := h.Request(taskID, attempt, workspace, args)
+	request, err := h.request(taskID, attempt, workspace, args, readOnly)
 	if err != nil {
 		return result, err
 	}

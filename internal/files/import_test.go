@@ -44,6 +44,9 @@ type importRun struct {
 	args     []string
 	stdin    []byte
 	exitCode int64
+	// binds is the HostConfig.Binds of the create request, so a test can see
+	// the workspace mount mode.
+	binds []string
 }
 
 // importEngine is a scripted Docker Engine on a unix socket that serves the
@@ -59,6 +62,7 @@ type importEngine struct {
 	stopCh  chan struct{}
 	stop    sync.Once
 	nextID  int
+	deletes int
 }
 
 func newImportEngine(t *testing.T, scripts ...importScript) *importEngine {
@@ -121,6 +125,16 @@ func (e *importEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				args = append(args, s)
 			}
 		}
+		var binds []string
+		if hostConfig, ok := body["HostConfig"].(map[string]any); ok {
+			if rawBinds, ok := hostConfig["Binds"].([]any); ok {
+				for _, item := range rawBinds {
+					if s, ok := item.(string); ok {
+						binds = append(binds, s)
+					}
+				}
+			}
+		}
 		e.mu.Lock()
 		script := importScript{}
 		if len(e.scripts) > 0 {
@@ -128,7 +142,7 @@ func (e *importEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e.scripts = e.scripts[1:]
 		}
 		e.mu.Unlock()
-		e.recordRun(&importRun{args: args}, script)
+		e.recordRun(&importRun{args: args, binds: binds}, script)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"Id":"import-ctr-1"}`)
@@ -180,6 +194,9 @@ func (e *importEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodDelete:
+		e.mu.Lock()
+		e.deletes++
+		e.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		e.t.Errorf("unexpected engine call %s %s", r.Method, r.URL.Path)
