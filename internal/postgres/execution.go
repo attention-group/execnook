@@ -37,7 +37,7 @@ func SubmitExecution(ctx context.Context, db *sql.DB, projectID, sandboxID, key 
 	}
 	defer tx.Rollback()
 
-	var keyHash, requestHash []byte
+	var keyHash, requestHash any
 	if key != "" {
 		digest, err := lockSandboxMutationKey(ctx, tx, projectID, key)
 		if err != nil {
@@ -55,7 +55,7 @@ func SubmitExecution(ctx context.Context, db *sql.DB, projectID, sandboxID, key 
 		`, projectID, keyHash).Scan(&existingID, &existingSandbox, &existingHash)
 		switch {
 		case err == nil:
-			if existingSandbox != sandboxID || !bytes.Equal(existingHash, requestHash) {
+			if existingSandbox != sandboxID || !bytes.Equal(existingHash, hash[:]) {
 				return "", ErrSandboxCreateKeyConflict
 			}
 			return existingID, nil

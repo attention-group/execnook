@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"github.com/attention-group/execnook/internal/execution"
 	"github.com/attention-group/execnook/internal/httpapi"
@@ -14,4 +15,21 @@ func (s sandboxDBService) SubmitExecution(ctx context.Context, projectID, sandbo
 		return httpapi.Execution{}, sandboxAPIError(err)
 	}
 	return httpapi.Execution{ID: id, SandboxID: sandboxID, Status: "queued"}, nil
+}
+
+func (s sandboxDBService) GetExecution(ctx context.Context, projectID, id string) (httpapi.Execution, error) {
+	view, err := postgres.GetExecution(ctx, s.db, projectID, id)
+	return view, executionAPIError(err)
+}
+
+func (s sandboxDBService) CancelExecution(ctx context.Context, projectID, id string) (httpapi.Execution, error) {
+	view, err := postgres.RequestExecutionCancel(ctx, s.db, projectID, id)
+	return view, executionAPIError(err)
+}
+
+func executionAPIError(err error) error {
+	if errors.Is(err, postgres.ErrExecutionOutcomeUnavailable) {
+		return httpapi.ErrServiceUnavailable
+	}
+	return sandboxAPIError(err)
 }

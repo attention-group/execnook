@@ -96,6 +96,17 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 	if executions, ok := service.(executionService); ok {
 		mux.HandleFunc("POST "+collection+"/{id}/executions", authorizeProject(routes.service.Authorize, executionRoutes{service: executions}.submit))
 	}
+	if executions, ok := service.(executionStatusService); ok {
+		const resource = "/v1/projects/{projectID}/executions/{id}"
+		mux.HandleFunc("GET "+resource, authorizeProject(service.Authorize, func(w http.ResponseWriter, r *http.Request) {
+			result, err := executions.GetExecution(r.Context(), r.PathValue("projectID"), r.PathValue("id"))
+			writeExecutionResponse(w, r, http.StatusOK, result, err)
+		}))
+		mux.HandleFunc("POST "+resource+"/cancel", authorizeProject(service.Authorize, func(w http.ResponseWriter, r *http.Request) {
+			result, err := executions.CancelExecution(r.Context(), r.PathValue("projectID"), r.PathValue("id"))
+			writeExecutionResponse(w, r, http.StatusAccepted, result, err)
+		}))
+	}
 	if uploads, ok := service.(uploadService); ok {
 		upload := uploadRoutes{service: uploads}
 		mux.HandleFunc("POST "+collection+"/{id}/uploads", authorizeProject(uploads.AuthorizeFiles, upload.reserve))

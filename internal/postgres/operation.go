@@ -84,6 +84,10 @@ func ClaimOperation(ctx context.Context, db sandboxStateQuerier, projectID, id, 
 			  ON head.project_id = sandbox.project_id AND head.sandbox_id = sandbox.id
 			WHERE head.id = $2 AND head.result IS NULL
 			  AND NOT EXISTS (
+				SELECT 1 FROM execution_requests e WHERE (e.project_id,e.id)=(head.project_id,head.id)
+					AND e.deadline <= clock_timestamp()
+			  )
+			  AND NOT EXISTS (
 				SELECT 1 FROM sandbox_operations AS earlier
 				WHERE earlier.project_id = head.project_id AND earlier.sandbox_id = head.sandbox_id
 				  AND earlier.sequence < head.sequence AND earlier.result IS NULL

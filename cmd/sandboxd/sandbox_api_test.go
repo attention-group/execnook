@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/attention-group/execnook/internal/execution"
 	"github.com/attention-group/execnook/internal/httpapi"
 	"github.com/attention-group/execnook/internal/identity"
 	"github.com/attention-group/execnook/internal/postgres"
@@ -183,6 +185,56 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	executionPath := "/v1/projects/" + project + "/executions/" + active
+	call("GET", "/v1/projects/"+other+"/executions/"+active, "", otherToken, "", 404)
+	statusOf := func(w *httptest.ResponseRecorder) httpapi.Execution {
+		t.Helper()
+		var view httpapi.Execution
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	if view := statusOf(call("GET", executionPath, "", token, "", 200)); view.Status != "starting" || view.LogsURL != executionPath+"/logs" {
+		t.Fatalf("claimed execution: %+v", view)
+	}
+	if err := postgres.MarkExecutionStarted(ctx, db, project, active, node, attempt); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE project_quota_limits SET maximum=4 WHERE project_id=$1 AND resource='queued_operations'", project)
+	queued := readExecution(call("POST", executions, "", token, command, 202)).ID
+	queuedPath := "/v1/projects/" + project + "/executions/" + queued
+	if view := statusOf(call("POST", queuedPath+"/cancel", "", token, "", 202)); view.Status != "canceled" || view.FinishedAt == nil || view.StartedAt != nil {
+		t.Fatalf("queued cancellation: %+v", view)
+	}
+	expiring := readExecution(call("POST", executions, "", token, command, 202)).ID
+	exec("UPDATE execution_requests SET deadline=clock_timestamp()-interval '1 second' WHERE project_id=$1 AND id=$2", project, expiring)
+	if _, err := postgres.ClaimOperation(ctx, db, project, expiring, node, time.Now().Add(time.Minute)); !errors.Is(err, postgres.ErrOperationLeaseConflict) {
+		t.Fatalf("queued deadline did not reject a worker claim: %v", err)
+	}
+	if _, err := postgres.ExpireQueuedExecutions(ctx, db, 100); err != nil {
+		t.Fatal(err)
+	}
+	if view := statusOf(call("GET", "/v1/projects/"+project+"/executions/"+expiring, "", token, "", 200)); view.Status != "timed_out" || view.Reason != "timeout" || view.FinishedAt == nil {
+		t.Fatalf("queued timeout: %+v", view)
+	}
+	if view := statusOf(call("POST", executionPath+"/cancel", "", token, "", 202)); view.Status != "running" || !view.CancelRequested || view.StartedAt == nil {
+		t.Fatalf("running cancellation must remain active: %+v", view)
+	}
+	if reason, err := postgres.ExecutionStopReason(ctx, db, project, active, node, attempt); reason != "canceled" || err != nil {
+		t.Fatalf("current worker did not see cancellation: %q %v", reason, err)
+	}
+	if _, err := postgres.ExecutionStopReason(ctx, db, project, active, node, attempt+1); !errors.Is(err, postgres.ErrOperationLeaseConflict) {
+		t.Fatalf("a stale attempt could read the stop signal: %v", err)
+	}
+	if view := statusOf(call("GET", executionPath, "", token, "", 200)); view.FinishedAt != nil || !view.CancelRequested {
+		t.Fatalf("running cancellation was prematurely confirmed: %+v", view)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT used FROM project_quota_limits WHERE project_id=$1 AND resource='queued_operations'", project).Scan(&usedQueue); err != nil || usedQueue != 1 {
+		t.Fatalf("queue quota before worker settlement: %d %v", usedQueue, err)
+	}
+	waiting := readExecution(call("POST", executions, "", token, command, 202)).ID
 	exec("UPDATE sandboxes SET idle_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=$1 AND id=$2", project, first.ID)
 	if _, err := postgres.ExpireManagedSandboxes(ctx, db, 100); err != nil {
 		t.Fatal(err)
@@ -204,12 +256,31 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		call("DELETE", item, "", token, "", 202)
 	}
+	if view := statusOf(call("GET", "/v1/projects/"+project+"/executions/"+waiting, "", token, "", 200)); view.Status != "interrupted" || view.FinishedAt == nil || view.StartedAt != nil {
+		t.Fatalf("sandbox expiry lost a queued execution result: %+v", view)
+	}
 	if _, err := postgres.ClaimOperation(ctx, db, project, first.ID+"-cleanup", node, time.Now().Add(time.Minute)); err == nil {
 		t.Fatal("cleanup overtook an active operation")
 	}
-	if err := postgres.FinishOperation(ctx, db, project, active, node, attempt, postgres.OperationInterrupted); err != nil {
+	if err := postgres.FinishExecution(ctx, db, project, active, node, attempt, execution.Outcome{
+		Status: "canceled", Reason: "canceled", LogStatus: "truncated",
+	}); err != nil {
 		t.Fatal(err)
 	}
+	terminal := statusOf(call("POST", executionPath+"/cancel", "", token, "", 202))
+	if terminal.Status != "canceled" || terminal.FinishedAt == nil || terminal.StartedAt == nil || terminal.LogStatus != "truncated" {
+		t.Fatalf("confirmed cancellation: %+v", terminal)
+	}
+	if err := postgres.FinishExecution(ctx, db, project, active, node, attempt, execution.Outcome{
+		Status: "interrupted", Reason: "result_unknown", LogStatus: "interrupted",
+	}); !errors.Is(err, postgres.ErrOperationLeaseConflict) {
+		t.Fatalf("terminal result was mutable: %v", err)
+	}
+
+	if err := db.QueryRowContext(ctx, "SELECT used FROM project_quota_limits WHERE project_id=$1 AND resource='queued_operations'", project).Scan(&usedQueue); err != nil || usedQueue != 0 {
+		t.Fatalf("queue quota after worker settlement: %d %v", usedQueue, err)
+	}
+
 	finish(first.ID + "-cleanup")
 	completed := decode(call("DELETE", item, "", token, "", 200))
 	if completed.Status != "deleted" || completed.CleanupStatus != "complete" {
@@ -218,6 +289,39 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	var used int
 	if err := db.QueryRowContext(ctx, "SELECT used FROM project_quota_limits WHERE project_id=$1 AND resource='sandboxes'", project).Scan(&used); err != nil || used != 0 {
 		t.Fatalf("quota after cleanup: %d %v", used, err)
+	}
+	second := decode(call("POST", base, "", token, `{"template_version_id":"v1","ttl_seconds":300}`, 202))
+	finish(second.ID + "-init")
+	executionCollection := base + "/" + second.ID + "/executions"
+	failed := statusOf(call("POST", executionCollection, "", token, command, 202)).ID
+	expired := statusOf(call("POST", executionCollection, "", token, command, 202)).ID
+	failedAttempt, err := postgres.ClaimOperation(ctx, db, project, failed, node, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := 7
+	outcome := execution.Outcome{Status: "failed", Reason: "user_exit", ExitCode: &code, LogStatus: "complete"}
+	if err := postgres.FinishExecution(ctx, db, project, failed, node, failedAttempt, outcome); err == nil {
+		t.Fatal("a user exit result was accepted before the process start")
+	}
+	if err := postgres.MarkExecutionStarted(ctx, db, project, failed, node, failedAttempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.FinishExecution(ctx, db, project, failed, node, failedAttempt, outcome); err != nil {
+		t.Fatal(err)
+	}
+	failedPath := "/v1/projects/" + project + "/executions/" + failed
+	if view := statusOf(call("GET", failedPath, "", token, "", 200)); view.Status != "failed" || view.Reason != "user_exit" ||
+		view.ExitCode == nil || *view.ExitCode != code || view.LogStatus != "complete" ||
+		view.StartedAt == nil || view.FinishedAt == nil || view.FinishedAt.Before(*view.StartedAt) {
+		t.Fatalf("confirmed user exit: %+v", view)
+	}
+	exec("UPDATE execution_requests SET deadline=clock_timestamp()-interval '1 second' WHERE project_id=$1 AND id=$2", project, expired)
+	if _, err := postgres.ClaimOperation(ctx, db, project, expired, node, time.Now().Add(time.Minute)); !errors.Is(err, postgres.ErrOperationLeaseConflict) {
+		t.Fatalf("a worker claimed an expired queue head: %v", err)
+	}
+	if _, err := postgres.ExpireQueuedExecutions(ctx, db, 100); err != nil {
+		t.Fatal(err)
 	}
 	exec("UPDATE worker_nodes SET accepting=false WHERE id=$1", node)
 }

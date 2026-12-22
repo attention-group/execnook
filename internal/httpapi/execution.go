@@ -6,18 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/attention-group/execnook/internal/execution"
 )
 
-type Execution struct {
-	ID        string `json:"id"`
-	SandboxID string `json:"sandbox_id"`
-	Status    string `json:"status"`
-}
+type Execution = execution.View
 
 type executionService interface {
 	SubmitExecution(ctx context.Context, projectID, sandboxID, key string, request execution.Request) (Execution, error)
+}
+
+type executionStatusService interface {
+	GetExecution(ctx context.Context, projectID, id string) (Execution, error)
+	CancelExecution(ctx context.Context, projectID, id string) (Execution, error)
 }
 
 type executionRoutes struct {
@@ -83,7 +85,16 @@ func (h executionRoutes) submit(w http.ResponseWriter, r *http.Request) {
 		writeExecutionError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, result)
+	writeExecutionResponse(w, r, http.StatusAccepted, result, nil)
+}
+
+func writeExecutionResponse(w http.ResponseWriter, r *http.Request, status int, result Execution, err error) {
+	if err != nil {
+		writeExecutionError(w, err)
+		return
+	}
+	result.LogsURL = "/v1/projects/" + url.PathEscape(r.PathValue("projectID")) + "/executions/" + url.PathEscape(result.ID) + "/logs"
+	writeJSON(w, status, result)
 }
 
 func writeExecutionError(w http.ResponseWriter, err error) {

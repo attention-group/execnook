@@ -52,7 +52,9 @@ curl -sS -X POST "http://127.0.0.1:8080/v1/projects/example/sandboxes/$SID/execu
 
 HTTP 202 返回执行 ID、沙盒 ID 和 `queued` 状态。入队占用项目的 `queued_operations` 配额。相同项目内重放同一命令与幂等键会返回原执行 ID。输入错误的响应消息包含字段名。
 
-`cwd` 默认为工作区根目录。模板版本的 `execution_env_allowlist` 决定请求可传入的环境变量，默认为空。`execution_timeout_seconds` 是该版本允许的最长执行秒数，默认为 300。省略请求的 `timeout_seconds` 时使用该上限，实际截止时间还受沙盒到期时间约束。修改限制时预置新的模板版本。要验证入队，使用已迁移的临时库运行下文的 `TestSandboxAPIWithPostgres`。
+`cwd` 默认为工作区根目录。模板版本的 `execution_env_allowlist` 决定请求可传入的环境变量，默认为空。`execution_timeout_seconds` 是该版本允许的最长执行秒数，默认为 300。省略请求的 `timeout_seconds` 时使用该上限，实际截止时间还受沙盒到期时间约束。修改限制时预置新的模板版本。要验证入队和状态转换，使用已迁移的临时库运行下文的 `TestSandboxAPIWithPostgres`。
+
+在项目下使用 `GET /v1/projects/{projectID}/executions/{id}` 查询状态，使用 `POST /v1/projects/{projectID}/executions/{id}/cancel` 请求取消。两条路由都使用项目的 `execute` 权限。取消未领取的任务和清理超时队列项会释放队列配额。对于已领取的任务，取消接口记录取消请求，执行状态在 Worker 确认后更新。
 
 ### 预留上传会话
 
@@ -188,6 +190,7 @@ psql -X -d execnook -f migrations/0010_template_versions.sql
 psql -X -d execnook -f migrations/0011_execution_requests.sql
 psql -X -d execnook -f migrations/0012_upload_reservations.sql
 psql -X -d execnook -f migrations/0013_upload_content.sql
+psql -X -d execnook -f migrations/0015_execution_lifecycle.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。

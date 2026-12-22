@@ -33,9 +33,20 @@ func RequestSandboxDeletion(ctx context.Context, db *sql.DB, projectID, id strin
 
 func queueSandboxCleanup(ctx context.Context, tx *sql.Tx, projectID, id string) error {
 	rows, err := tx.QueryContext(ctx, `
-		UPDATE sandbox_operations SET result='interrupted'
-		WHERE project_id=$1 AND sandbox_id=$2 AND result IS NULL AND attempt_version=0 AND kind <> 'cleanup'
-		RETURNING id
+		WITH interrupted AS (
+			UPDATE sandbox_operations SET result='interrupted'
+			WHERE project_id=$1 AND sandbox_id=$2 AND result IS NULL AND attempt_version=0 AND kind <> 'cleanup'
+			RETURNING id
+		), event AS MATERIALIZED (
+			SELECT clock_timestamp() AS now
+		), finalized AS (
+			UPDATE execution_requests e SET
+				terminal_status=CASE WHEN e.deadline<=event.now THEN 'timed_out' ELSE 'interrupted' END,
+				reason=CASE WHEN e.deadline<=event.now THEN 'timeout' ELSE 'result_unknown' END,
+				log_status='complete', finished_at=event.now
+			FROM interrupted, event WHERE e.project_id=$1 AND e.id=interrupted.id
+		)
+		SELECT id FROM interrupted
 	`, projectID, id)
 	if err != nil {
 		return err
