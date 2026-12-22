@@ -18,7 +18,7 @@ type artifactService interface {
 	AuthorizeArtifacts(context.Context, string, string) error
 	ExportWorkspace(context.Context, string, string, string, artifact.ExportRequest) (upload.Operation, error)
 	GetArtifact(context.Context, string, string) (artifact.Metadata, error)
-	DownloadArtifact(context.Context, artifact.Metadata, io.Writer) error
+	DownloadArtifact(context.Context, string, string, string, artifact.Metadata, io.Writer) error
 }
 
 func mountArtifacts(mux *http.ServeMux, s artifactService) {
@@ -70,6 +70,8 @@ func mountArtifacts(mux *http.ServeMux, s artifactService) {
 		ctx, cancel := context.WithDeadline(r.Context(), metadata.ExpiresAt)
 		defer cancel()
 		bearer, _ := bearerCredential(r)
+		id := requestID()
+		w.Header().Set("X-Request-ID", id)
 		nextCheck := time.Now().Add(30 * time.Second)
 		dst.authorize = func() error {
 			if err := ctx.Err(); err != nil {
@@ -81,7 +83,7 @@ func mountArtifacts(mux *http.ServeMux, s artifactService) {
 			nextCheck = time.Now().Add(30 * time.Second)
 			return s.AuthorizeArtifacts(ctx, r.PathValue("projectID"), bearer)
 		}
-		err = s.DownloadArtifact(ctx, metadata, &dst)
+		err = s.DownloadArtifact(ctx, r.PathValue("projectID"), bearer, id, metadata, &dst)
 		if err == nil && dst.remaining == 0 {
 			err = dst.authorize()
 		} else if err == nil {

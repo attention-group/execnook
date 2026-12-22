@@ -27,7 +27,7 @@ func (s failingArtifactDownload) GetArtifact(context.Context, string, string) (a
 	}, nil
 }
 
-func (s failingArtifactDownload) DownloadArtifact(_ context.Context, _ artifact.Metadata, dst io.Writer) error {
+func (s failingArtifactDownload) DownloadArtifact(_ context.Context, _, _, _ string, _ artifact.Metadata, dst io.Writer) error {
 	_, _ = dst.Write(s.payload)
 	return ErrServiceUnavailable
 }

@@ -574,6 +574,29 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 				w.Header().Get("Content-Length") != fmt.Sprint(len(data)) || fmt.Sprintf("%x", sha256.Sum256(w.Body.Bytes())) != digest {
 				t.Fatal("artifact headers or downloaded digest differ after sandbox cleanup")
 			}
+			downloadRequest := w.Header().Get("X-Request-ID")
+			exec("UPDATE export_requests SET object_key=$3 WHERE project_id=$1 AND id=$2", project, exported.ID, object.ObjectKey+"-missing")
+			failedDownload := fileRequest(http.MethodGet, project, contentPath, artifactRead, "", "", 503).Header().Get("X-Request-ID")
+			exec("UPDATE export_requests SET object_key=$3 WHERE project_id=$1 AND id=$2", project, exported.ID, object.ObjectKey)
+			for _, event := range []struct {
+				action, operation, artifact, result, actor, request string
+			}{
+				{"import", op.ID, "", "succeeded", "worker", ""},
+				{"export", exported.ID, metadata.ID, "succeeded", "worker", ""},
+				{"export", exhausted.ID, "", "failed", "worker", ""},
+				{"download", exported.ID, metadata.ID, "succeeded", "service_token", downloadRequest},
+				{"download", exported.ID, metadata.ID, "failed", "service_token", failedDownload},
+			} {
+				var count int
+				err := db.QueryRowContext(ctx, `
+					SELECT count(*) FROM file_audit_events
+					WHERE project_id=$1 AND sandbox_id='one' AND action=$2 AND operation_id=$3 AND result=$4
+					  AND actor_kind=$5 AND COALESCE(request_id,'')=$6 AND ($7='' OR artifact_id=$7)
+				`, project, event.action, event.operation, event.result, event.actor, event.request, event.artifact).Scan(&count)
+				if err != nil || count != 1 {
+					t.Fatalf("audit for %s %s: matched %d, err=%v", event.action, event.result, count, err)
+				}
+			}
 			exec("UPDATE artifacts SET expires_at=clock_timestamp() WHERE project_id=$1 AND id=$2", project, metadata.ID)
 			fileRequest(http.MethodGet, project, contentPath, artifactRead, "", "", 410)
 			fileRequest(http.MethodGet, other, contentPath, otherArtifactRead, "", "", 404)

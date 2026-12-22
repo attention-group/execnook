@@ -287,8 +287,11 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	if problem.status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	id := requestID()
-	w.Header().Set("X-Request-ID", id)
+	id := w.Header().Get("X-Request-ID")
+	if id == "" {
+		id = requestID()
+		w.Header().Set("X-Request-ID", id)
+	}
 	writeJSON(w, problem.status, struct {
 		Code      string `json:"code"`
 		RequestID string `json:"request_id"`

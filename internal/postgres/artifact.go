@@ -100,3 +100,12 @@ func GetArtifact(ctx context.Context, db *sql.DB, project, id string) (artifact.
 	}
 	return result, err
 }
+
+func RecordArtifactDownload(ctx context.Context, db *sql.DB, project string, token int64, requestID string, metadata artifact.Metadata, result OperationResult) error {
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO file_audit_events (
+			project_id,action,result,actor_kind,actor_id,sandbox_id,operation_id,artifact_id,request_id
+		) VALUES ($1,'download',$2,'service_token',$3::bigint::text,$4,$5,$6,$7)
+	`, project, result, token, metadata.SourceSandboxID, metadata.SourceOperationID, metadata.ID, requestID)
+	return err
+}
