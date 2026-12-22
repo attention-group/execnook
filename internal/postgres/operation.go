@@ -119,6 +119,10 @@ func ClaimOperation(ctx context.Context, db sandboxStateQuerier, projectID, id, 
 // FinishOperation records a terminal outcome only for the active version and
 // owner whose lease is still valid after acquiring the operation lock.
 func FinishOperation(ctx context.Context, db sandboxStateQuerier, projectID, id, workerID string, version int64, result OperationResult) error {
+	return finishOperation(ctx, db, projectID, id, workerID, version, result, false)
+}
+
+func finishOperation(ctx context.Context, db sandboxStateQuerier, projectID, id, workerID string, version int64, result OperationResult, recovering bool) error {
 	switch result {
 	case OperationSucceeded, OperationFailed, OperationInterrupted:
 	default:
@@ -138,7 +142,7 @@ func FinishOperation(ctx context.Context, db sandboxStateQuerier, projectID, id,
 			WHERE attempt.project_id = locked.project_id AND attempt.operation_id = locked.id
 			  AND attempt.worker_id = $3 AND attempt.version = $4 AND attempt.result IS NULL
 			  AND CASE WHEN locked.attempt_version = attempt.version
-			           THEN attempt.lease_expires_at > clock_timestamp() ELSE false END
+			           THEN (attempt.lease_expires_at <= clock_timestamp()) = $6 ELSE false END
 			RETURNING attempt.project_id, attempt.operation_id, attempt.version, attempt.result
 		)
 		UPDATE sandbox_operations AS operation SET result = finished.result
@@ -146,7 +150,7 @@ func FinishOperation(ctx context.Context, db sandboxStateQuerier, projectID, id,
 		WHERE operation.project_id = finished.project_id AND operation.id = finished.operation_id
 		  AND operation.attempt_version = finished.version
 		RETURNING operation.result
-	`, projectID, id, workerID, version, result).Scan(&persisted)
+	`, projectID, id, workerID, version, result, recovering).Scan(&persisted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrOperationLeaseConflict
 	}

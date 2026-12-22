@@ -75,6 +75,20 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X PUT \
 
 内容符合预留长度和 SHA-256 时返回 HTTP 204，并将会话标为 `received`。重复写入已接收会话返回 HTTP 409。超出预留字节数返回 HTTP 413。长度或摘要不符且分段清理成功时，可在原会话期限内重试。若存储写入结果未知，保留对象键和额度供核对。收到的对象暂存在桶内。
 
+### 确认上传并查询导入进度
+
+内容接收成功后，向 `POST /v1/projects/{projectID}/sandboxes/{id}/uploads/{uploadID}/complete` 发送无请求体的请求。HTTP 202 返回导入操作。重复确认使用原会话 ID，并返回同一操作的当前状态。会话未接收内容时返回 HTTP 409，首次确认时会话已过期则返回 HTTP 410。
+
+使用相同项目的 `files` 令牌查询 `GET /v1/projects/{projectID}/operations/{id}`，其中 `id` 为确认响应中的操作 ID。HTTP 200 返回排队、运行或终态信息。HTTP 202 表示控制面已排队。节点消费者从同一沙盒队列领取导入并使用 gVisor 文件助手校验和原子发布。Worker 确认终态后释放排队额度。
+
+在已注册且持续上报心跳的节点上运行导入消费者。使用节点初始化时的 XFS 工作区和状态目录，沿用 API 的 PostgreSQL 与 S3 环境变量。首次启动前在本地构建下文的文件助手镜像。
+
+```sh
+sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state
+```
+
+消费者默认持续轮询，可用 `-once` 执行一轮。进程重启后先处理已过期的本节点导入尝试。已验证发布的文件可恢复为成功，结果未知的操作标记为中断并释放队列额度。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。
@@ -116,7 +130,13 @@ EXECNOOK_NODE_WORKSPACE=/srv/execnook-workspaces \
 go test -count=1 -run TestNode -v ./internal/runtime/
 ```
 
-测试检查节点预检、容器退出码、停止与回收，以及容器进程是否实际使用 gVisor。未设置 socket 或工作区变量时会跳过这些测试。
+运行时测试覆盖节点预检、参数与工作目录、容器退出码、停止与回收，以及容器进程是否实际使用 gVisor。Worker 的启动测试还检查本地截止记录。未设置 socket 或工作区变量时会跳过这些测试。
+
+```sh
+EXECNOOK_NODE_SOCKET=/var/run/docker.sock \
+EXECNOOK_NODE_WORKSPACE=/srv/execnook-workspaces \
+go test -count=1 -run '^TestNodeStartExecutionRunsArgvAndPersistsDeadline$' -v ./internal/worker/
+```
 
 ## 验证 XFS 工作区配额
 
@@ -154,12 +174,12 @@ go test -count=1 -run '^TestNode(InitJob|Cleanup)' -v ./internal/worker/
 docker build --platform linux/amd64 -f images/sandbox-fs/Dockerfile -t execnook/sandbox-fs:1 .
 ```
 
-在配置 Docker Engine、runsc 和专用 XFS 测试卷的节点上，以 root 运行文件助手与原子导入测试。省略 `EXECNOOK_NODE_SOCKET` 和 `EXECNOOK_FS_IMAGE` 时，分别使用 `/var/run/docker.sock` 和 `execnook/sandbox-fs:1`。
+在配置 Docker Engine、runsc 和专用 XFS 测试卷的节点上，以 root 运行文件助手、原子导入、中断恢复与只读导出测试。省略 `EXECNOOK_NODE_SOCKET` 和 `EXECNOOK_FS_IMAGE` 时，分别使用 `/var/run/docker.sock` 和 `execnook/sandbox-fs:1`。
 
 ```sh
 export EXECNOOK_XFS_ROOT=/srv/execnook-workspaces-test
 go test -count=1 -run '^TestNodeFileHelper' -v ./cmd/sandbox-fs/
-go test -count=1 -run '^TestNodeAtomicImports$' -v ./internal/files/
+go test -count=1 -run '^TestNode(AtomicImports|ImportRecovery|Export)$' -v ./internal/files/
 ```
 
 ## 回收超过截止时间的容器
@@ -190,6 +210,7 @@ psql -X -d execnook -f migrations/0010_template_versions.sql
 psql -X -d execnook -f migrations/0011_execution_requests.sql
 psql -X -d execnook -f migrations/0012_upload_reservations.sql
 psql -X -d execnook -f migrations/0013_upload_content.sql
+psql -X -d execnook -f migrations/0014_upload_completion.sql
 psql -X -d execnook -f migrations/0015_execution_lifecycle.sql
 ```
 

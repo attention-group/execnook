@@ -27,7 +27,7 @@ func ReserveUpload(ctx context.Context, db *sql.DB, projectID, sandboxID, key st
 	}
 	defer tx.Rollback()
 
-	var keyHash []byte
+	var keyHash any
 	if key != "" {
 		digest, err := lockSandboxMutationKey(ctx, tx, projectID, key)
 		if err != nil {
@@ -38,7 +38,7 @@ func ReserveUpload(ctx context.Context, db *sql.DB, projectID, sandboxID, key st
 		var saved upload.Request
 		var savedSandbox string
 		err = tx.QueryRowContext(ctx, `
-			SELECT id, CASE WHEN expires_at <= clock_timestamp() THEN 'expired' ELSE status END,
+			SELECT id, CASE WHEN status <> 'completed' AND expires_at <= clock_timestamp() THEN 'expired' ELSE status END,
 				expires_at, sandbox_id, path, kind, size_bytes, sha256
 			FROM uploads WHERE project_id=$1 AND key_hash=$2
 		`, projectID, keyHash).Scan(&previous.ID, &previous.Status, &previous.ExpiresAt,

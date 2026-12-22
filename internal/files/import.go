@@ -132,6 +132,8 @@ type ImportRequest struct {
 	// operation. It is for recovery of an interrupted import that recorded
 	// the path it staged into; empty means a fresh random path.
 	StagingPath string
+	// RetainJournal lets the worker acknowledge the record after its database commit.
+	RetainJournal bool
 }
 
 // normalize validates the request and returns its canonical form.
@@ -367,19 +369,23 @@ func (im *Importer) Import(ctx context.Context, req ImportRequest, body io.Reade
 		// container is gone, but a partially staged path may remain, so try to
 		// discard it on a context detached from the failed operation. Any
 		// leftover is reconciled by import recovery.
-		if discardErr := im.discardStaging(req, staging); discardErr == nil {
+		if discardErr := im.discardStaging(req, staging); discardErr == nil && !req.RetainJournal {
 			im.forget(req.TaskID, req.Attempt)
 		}
 		return result, fmt.Errorf("files: import %s: %w", req.Target, runErr)
 	}
 	if runResult.ExitCode == 0 {
 		result.Published = true
-		im.forget(req.TaskID, req.Attempt)
+		if !req.RetainJournal {
+			im.forget(req.TaskID, req.Attempt)
+		}
 		return result, nil
 	}
 	// The helper removed its staging path and reported a classified failure, so
 	// nothing remains for recovery.
-	im.forget(req.TaskID, req.Attempt)
+	if !req.RetainJournal {
+		im.forget(req.TaskID, req.Attempt)
+	}
 	return result, classifyImportExit(runResult.ExitCode, runResult.Stderr)
 }
 

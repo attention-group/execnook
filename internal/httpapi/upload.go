@@ -11,6 +11,8 @@ import (
 )
 
 type uploadService interface {
+	CompleteUpload(ctx context.Context, projectID, sandboxID, uploadID string) (upload.Operation, error)
+	GetFileOperation(ctx context.Context, projectID, id string) (upload.Operation, error)
 	AuthorizeFiles(ctx context.Context, projectID, bearer string) error
 	ReserveUpload(ctx context.Context, projectID, sandboxID, key string, request upload.Request) (upload.Session, error)
 	PutUploadContent(ctx context.Context, projectID, sandboxID, uploadID string, length int64, body io.Reader) error
@@ -67,4 +69,26 @@ func (h uploadRoutes) reserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+func (h uploadRoutes) complete(w http.ResponseWriter, r *http.Request) {
+	if _, err := sandboxIdempotencyKey(r); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	op, err := h.service.CompleteUpload(r.Context(), r.PathValue("projectID"), r.PathValue("id"), r.PathValue("uploadID"))
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, op)
+}
+
+func (h uploadRoutes) getOperation(w http.ResponseWriter, r *http.Request) {
+	op, err := h.service.GetFileOperation(r.Context(), r.PathValue("projectID"), r.PathValue("id"))
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, op)
 }

@@ -111,6 +111,8 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 		upload := uploadRoutes{service: uploads}
 		mux.HandleFunc("POST "+collection+"/{id}/uploads", authorizeProject(uploads.AuthorizeFiles, upload.reserve))
 		mux.HandleFunc("PUT "+collection+"/{id}/uploads/{uploadID}/content", authorizeProject(uploads.AuthorizeFiles, upload.putContent))
+		mux.HandleFunc("POST "+collection+"/{id}/uploads/{uploadID}/complete", authorizeProject(uploads.AuthorizeFiles, upload.complete))
+		mux.HandleFunc("GET /v1/projects/{projectID}/operations/{id}", authorizeProject(uploads.AuthorizeFiles, upload.getOperation))
 	}
 	return mux
 }

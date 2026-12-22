@@ -71,3 +71,13 @@ func (s sandboxDBService) ReserveUpload(ctx context.Context, projectID, sandboxI
 	}
 	return session, sandboxAPIError(err)
 }
+
+func (s sandboxDBService) CompleteUpload(ctx context.Context, projectID, sandboxID, uploadID string) (upload.Operation, error) {
+	op, err := postgres.CompleteUpload(ctx, s.db, projectID, sandboxID, uploadID)
+	return op, sandboxAPIError(err)
+}
+
+func (s sandboxDBService) GetFileOperation(ctx context.Context, projectID, id string) (upload.Operation, error) {
+	op, err := postgres.GetFileOperation(ctx, s.db, projectID, id)
+	return op, sandboxAPIError(err)
+}

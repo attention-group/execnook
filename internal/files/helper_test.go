@@ -179,10 +179,10 @@ func (e *helperEngine) serveAttach(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
-	_ = rw.Flush()
-	// The stream exists only after the 101: recording here proves the worker
-	// waited for the upgrade before starting the container.
+	// Record the upgrade before flushing it, so the client's start request
+	// cannot be recorded ahead of the server's response.
 	e.record("attach-101")
+	_ = rw.Flush()
 
 	data, _ := io.ReadAll(rw.Reader)
 	e.mu.Lock()

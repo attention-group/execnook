@@ -12,15 +12,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	sandboxFiles "github.com/attention-group/execnook/internal/files"
 	"github.com/attention-group/execnook/internal/httpapi"
 	"github.com/attention-group/execnook/internal/identity"
 	"github.com/attention-group/execnook/internal/objectstore"
 	"github.com/attention-group/execnook/internal/postgres"
+	"github.com/attention-group/execnook/internal/runtime"
 	"github.com/attention-group/execnook/internal/upload"
+	"github.com/attention-group/execnook/internal/worker"
+	"github.com/attention-group/execnook/internal/workspace"
 )
 
 func TestUploadAPIWithPostgres(t *testing.T) {
@@ -28,7 +33,11 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set EXECNOOK_TEST_POSTGRES_DSN to a disposable migrated PostgreSQL database")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	timeout := 15 * time.Second
+	if os.Getenv("EXECNOOK_TEST_IMPORT_NODE") != "" {
+		timeout = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
@@ -149,7 +158,7 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 	}
 	expect(call(project, sandboxID, files, sandboxID, input("different", 9)), 409)
 	empty := input("empty", 0)
-	expect(call(project, "one", files, "empty", empty), 201)
+	expect(call(project, "one", files, "", empty), 201)
 	assertUsage(9, 2, 2)
 	expect(call(project, "one", files, "another-empty", empty), 429)
 
@@ -166,8 +175,140 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 	if err := json.Unmarshal(expired.Body.Bytes(), &replayed); err != nil || replayed.ID != reserved.ID || replayed.Status != "expired" {
 		t.Fatalf("expired replay: %+v, %v", replayed, err)
 	}
-	expect(call(project, "one", files, "rollback", body), 201)
+	receipt := call(project, "one", files, "rollback", body)
+	expect(receipt, 201)
+	var ready upload.Session
+	if err := json.Unmarshal(receipt.Body.Bytes(), &ready); err != nil {
+		t.Fatal(err)
+	}
 
+	t.Run("completion", func(t *testing.T) {
+		request := func(method, project, path, token string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(method, "/v1/projects/"+project+path, nil).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			return w
+		}
+		path := "/sandboxes/one/uploads/" + ready.ID + "/complete"
+		expect(request("POST", project, path, files), 409)
+		expect(request("POST", project, path, execute), 403)
+		expect(request("POST", other, path, otherFiles), 404)
+		expect(request("POST", project, "/sandboxes/two/uploads/"+ready.ID+"/complete", files), 404)
+		expiredPath := "/sandboxes/" + sandboxID + "/uploads/" + reserved.ID + "/complete"
+		expect(request("POST", project, expiredPath, files), 410)
+
+		exec("UPDATE uploads SET status='received',object_key=$2 WHERE project_id=$1 AND id=$3",
+			project, "staging/"+ready.ID, ready.ID)
+		results := make(chan *httptest.ResponseRecorder, 8)
+		for range cap(results) {
+			go func() { results <- request("POST", project, path, files) }()
+		}
+		var operation upload.Operation
+		for range cap(results) {
+			w := <-results
+			expect(w, 202)
+			var got upload.Operation
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if operation.ID == "" {
+				operation = got
+			}
+			if got != operation || got.ID == "" || got.SandboxID != "one" || got.Kind != "import" || got.Status != "queued" {
+				t.Fatalf("unexpected completion: %+v, first %+v", got, operation)
+			}
+		}
+		assertUsage(9, 1, 0)
+		var count int
+		err := db.QueryRowContext(ctx, `
+			SELECT count(*) FROM sandbox_operations o
+			JOIN usage_reservations q ON (q.project_id,q.id)=(o.project_id,o.id)
+			WHERE o.project_id=$1 AND o.kind='import' AND q.resource='queued_operations'
+		`, project).Scan(&count)
+		if err != nil || count != 1 {
+			t.Fatalf("operations with queue reservations: %d, %v", count, err)
+		}
+
+		get := "/operations/" + operation.ID
+		expect(request("GET", other, get, otherFiles), 404)
+		expect(request("GET", project, get, execute), 403)
+		expect(request("GET", project, get, files), 200)
+		node := project + "-node"
+		exec("INSERT INTO worker_nodes (id,disk_id,accepting,lease_until,cpu_millicores,memory_bytes,workspace_bytes,pids_limit) VALUES ($1,$1,true,clock_timestamp()+interval '1 hour',1000,1024,1024,8)", node)
+		exec("UPDATE sandboxes SET worker_id=$2 WHERE project_id=$1 AND id='one'", project, node)
+		journal, err := sandboxFiles.NewRecoveryJournal(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner := worker.ImportRunner{
+			DB: db, NodeID: node, Engine: emptyImportEngine{}, Journal: journal,
+			Publish: func(_ context.Context, req sandboxFiles.ImportRequest) (sandboxFiles.ImportResult, error) {
+				w := request("GET", project, get, files)
+				expect(w, 200)
+				if err := json.Unmarshal(w.Body.Bytes(), &operation); err != nil || operation.Status != "running" {
+					t.Fatalf("running query: %+v, %v", operation, err)
+				}
+				if req.TaskID != operation.ID || req.Object.Key != "staging/"+ready.ID || req.Object.SizeBytes != 9 || req.Target != "src/test.txt" {
+					t.Fatalf("unexpected worker request: %+v", req)
+				}
+				return sandboxFiles.ImportResult{Published: true}, nil
+			},
+			LookupWorkspace: func(id string) (workspace.Allocation, error) {
+				if id != "one" {
+					t.Fatalf("unexpected workspace: %q", id)
+				}
+				return workspace.Allocation{Path: t.TempDir()}, nil
+			},
+		}
+		if ran, err := runner.RunOnce(ctx); !ran || err != nil {
+			t.Fatalf("worker did not process confirmed import: ran=%v err=%v", ran, err)
+		}
+		assertUsage(9, 0, 0)
+		exec("UPDATE uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE project_id=$1 AND id=$2",
+			project, ready.ID)
+		w := request("POST", project, path, files)
+		expect(w, 202)
+		var completed upload.Operation
+		if err := json.Unmarshal(w.Body.Bytes(), &completed); err != nil ||
+			completed.ID != operation.ID || completed.Status != "succeeded" {
+			t.Fatalf("completion replay: %+v, %v", completed, err)
+		}
+		w = request("GET", project, get, files)
+		expect(w, 200)
+		if err := json.Unmarshal(w.Body.Bytes(), &operation); err != nil || operation != completed {
+			t.Fatalf("finished query: %+v, %v", operation, err)
+		}
+
+		pending := call(project, "one", files, "", input("later", 0))
+		expect(pending, 201)
+		var session upload.Session
+		if err := json.Unmarshal(pending.Body.Bytes(), &session); err != nil {
+			t.Fatal(err)
+		}
+		exec("UPDATE uploads SET status='received',object_key=$2 WHERE project_id=$1 AND id=$3", project, "staging/"+session.ID, session.ID)
+		expect(request("POST", project, "/sandboxes/one/uploads/"+session.ID+"/complete", files), 202)
+		job, err := postgres.ClaimImportJob(ctx, db, node, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := postgres.FinishRecoveredImport(ctx, db, project, job.ID, node, job.Version, postgres.OperationInterrupted); !errors.Is(err, postgres.ErrOperationLeaseConflict) {
+			t.Fatalf("recovery accepted an active lease: %v", err)
+		}
+		exec("UPDATE operation_attempts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=$1 AND operation_id=$2", project, job.ID)
+		runner.Publish = func(context.Context, sandboxFiles.ImportRequest) (sandboxFiles.ImportResult, error) {
+			t.Fatal("recovery must not start a second import")
+			return sandboxFiles.ImportResult{}, nil
+		}
+		if ran, err := runner.RunOnce(ctx); !ran || err != nil {
+			t.Fatalf("expired recovery: ran=%v err=%v", ran, err)
+		}
+		recovered, err := postgres.GetFileOperation(ctx, db, project, job.ID)
+		if err != nil || recovered.Status != "interrupted" {
+			t.Fatalf("recovered import: %+v %v", recovered, err)
+		}
+		assertUsage(9, 0, 0)
+	})
 	t.Run("content", func(t *testing.T) {
 		if os.Getenv("EXECNOOK_TEST_UPLOAD_S3") == "" {
 			t.Skip("set EXECNOOK_TEST_UPLOAD_S3 and point S3 settings to a disposable existing bucket")
@@ -249,7 +390,73 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 		if err != nil || !result.Verified || result.Size != int64(len(data)) {
 			t.Fatalf("stored object = %+v, %v", result, err)
 		}
+		if os.Getenv("EXECNOOK_TEST_IMPORT_NODE") != "" {
+			root := os.Getenv("EXECNOOK_XFS_ROOT")
+			state := t.TempDir()
+			quota, err := workspace.NewXFSQuota(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provisioner, err := workspace.NewProvisioner(root, state, quota)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alloc, err := provisioner.Provision(ctx, workspace.Spec{
+				SandboxID: "one", Quota: workspace.Quota{Bytes: 16 << 20, Inodes: 20000}, Owner: runtime.SandboxUID, Group: runtime.SandboxGID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(alloc.Path); err != nil {
+					t.Error(err)
+				}
+				if err := quota.ClearLimits(context.Background(), alloc.ProjectID); err != nil {
+					t.Error(err)
+				}
+			})
+			source := filepath.Join(alloc.Path, "src")
+			if err := os.Mkdir(source, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(source, runtime.SandboxUID, runtime.SandboxGID); err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequest("POST", "/v1/projects/"+project+"/sandboxes/one/uploads/"+session.ID+"/complete", nil).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+files)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			expect(w, 202)
+			var op upload.Operation
+			if err := json.Unmarshal(w.Body.Bytes(), &op); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("EXECNOOK_POSTGRES_DSN", dsn)
+			t.Setenv("EXECNOOK_S3_PREFIX", project)
+			var stderr bytes.Buffer
+			if code := runImportWorker(ctx, []string{"-once", "-node", project + "-node", "-workspace-root", root,
+				"-state-dir", state, "-socket", os.Getenv("EXECNOOK_NODE_SOCKET")}, io.Discard, &stderr); code != 0 {
+				t.Fatalf("import worker exited %d: %s", code, stderr.String())
+			}
+			published, err := os.ReadFile(filepath.Join(source, "content"))
+			if err != nil || !bytes.Equal(published, data) {
+				t.Fatalf("published workspace content: bytes=%d err=%v", len(published), err)
+			}
+			actual, err := postgres.GetFileOperation(ctx, db, project, op.ID)
+			if err != nil || actual.Status != "succeeded" {
+				t.Fatalf("real worker outcome: %+v %v", actual, err)
+			}
+			assertUsage(9+len(data), 0, 0)
+			t.Logf("real worker published %d bytes through Docker Engine + runsc and released its queue slot", len(published))
+		}
 	})
+}
+
+type emptyImportEngine struct{ worker.CleanupEngine }
+
+func (emptyImportEngine) ListManaged(context.Context, string) ([]runtime.ContainerSummary, error) {
+	return nil, nil
 }
 
 type readFunc func([]byte) (int, error)

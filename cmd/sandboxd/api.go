@@ -49,16 +49,7 @@ func runAPI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		defer db.Close()
 		var uploads *objectstore.Client
 		if endpoint := os.Getenv("EXECNOOK_S3_ENDPOINT"); endpoint != "" {
-			region := os.Getenv("EXECNOOK_S3_REGION")
-			if region == "" {
-				region = "us-east-1"
-			}
-			uploads, err = objectstore.New(objectstore.Config{
-				Endpoint: endpoint, Region: region, Bucket: os.Getenv("EXECNOOK_S3_BUCKET"),
-				AccessKey: os.Getenv("EXECNOOK_S3_ACCESS_KEY"), SecretKey: os.Getenv("EXECNOOK_S3_SECRET_KEY"),
-				SessionToken: os.Getenv("EXECNOOK_S3_SESSION_TOKEN"), Prefix: os.Getenv("EXECNOOK_S3_PREFIX"),
-				PathStyle: true,
-			})
+			uploads, err = newWorkspaceObjectStore(endpoint)
 			if err != nil {
 				fmt.Fprintln(stderr, "API S3 configuration is invalid")
 				return 1
