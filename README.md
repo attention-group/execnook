@@ -56,6 +56,13 @@ HTTP 202 返回执行 ID、沙盒 ID 和 `queued` 状态。入队占用项目的
 
 在项目下使用 `GET /v1/projects/{projectID}/executions/{id}` 查询状态，使用 `POST /v1/projects/{projectID}/executions/{id}/cancel` 请求取消。两条路由都使用项目的 `execute` 权限。取消未领取的任务和清理超时队列项会释放队列配额。对于已领取的任务，取消接口记录取消请求，执行状态在 Worker 确认后更新。
 
+已注册节点可运行执行消费者。它复用节点工作区，启动前订阅输出，用 Docker 实际退出状态区分用户退出、内存超限和平台故障。运行中取消只清理本次容器，后续命令继续使用原工作区。日志完整性描述节点缓冲的捕获结果。
+
+```sh
+sandboxd execution-worker -node worker-01 -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state
+sandboxd reaper -node worker-01 -state-dir /srv/execnook-node-state/deadlines -interval 15s
+```
+
 ### 预留上传会话
 
 向 `POST /v1/projects/{projectID}/sandboxes/{id}/uploads` 发送 JSON，字段为 `path`、`kind`（`file` 或 `archive`）、`size_bytes` 和小写十六进制 `sha256`。请求需要带有 `files` 权限的项目令牌，目标沙盒须处于就绪状态。
@@ -212,6 +219,7 @@ psql -X -d execnook -f migrations/0012_upload_reservations.sql
 psql -X -d execnook -f migrations/0013_upload_content.sql
 psql -X -d execnook -f migrations/0014_upload_completion.sql
 psql -X -d execnook -f migrations/0015_execution_lifecycle.sql
+psql -X -d execnook -f migrations/0016_execution_memory_outcome.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。

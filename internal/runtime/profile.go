@@ -204,6 +204,13 @@ type HostConfig struct {
 	MemorySwap     int64             `json:"MemorySwap"`
 	PidsLimit      int64             `json:"PidsLimit"`
 	OomKillDisable bool              `json:"OomKillDisable"`
+	LogConfig      LogConfig         `json:"LogConfig"`
+}
+
+// LogConfig bounds the engine's own log files as a secondary diagnostic source.
+type LogConfig struct {
+	Type   string            `json:"Type"`
+	Config map[string]string `json:"Config"`
 }
 
 // RestartPolicy is always "no": the worker, not Docker, decides whether an
@@ -293,6 +300,7 @@ func BuildProfile(req ExecRequest) (*ContainerConfig, error) {
 			Memory:     limits.MemoryBytes,
 			MemorySwap: limits.MemoryBytes, // equal to Memory, so swap is not used
 			PidsLimit:  limits.PidsLimit,
+			LogConfig:  LogConfig{Type: "json-file", Config: map[string]string{"max-size": "8m", "max-file": "2"}},
 		},
 	}, nil
 }

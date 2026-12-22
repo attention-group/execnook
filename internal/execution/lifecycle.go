@@ -18,8 +18,9 @@ type View struct {
 
 // Outcome contains the terminal facts observed by the current worker attempt.
 type Outcome struct {
-	Status    string
-	Reason    string
-	ExitCode  *int
-	LogStatus string
+	Status     string
+	Reason     string
+	ExitCode   *int
+	LogStatus  string
+	FinishedAt time.Time
 }

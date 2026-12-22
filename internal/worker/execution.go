@@ -31,6 +31,10 @@ import (
 // the exit outcome wait on it separately; the deadline record deliberately
 // outlives the process until the termination path removes it.
 func (s *Starter) StartExecution(ctx context.Context, spec runtime.ExecutionSpec, deadline time.Time) (*runtime.ContainerInfo, error) {
+	return s.startExecution(ctx, spec, deadline, nil)
+}
+
+func (s *Starter) startExecution(ctx context.Context, spec runtime.ExecutionSpec, deadline time.Time, beforeStart func(context.Context, string) error) (*runtime.ContainerInfo, error) {
 	if spec.NodeID != "" && spec.NodeID != s.nodeID {
 		return nil, fmt.Errorf("worker: execution %s names node %q, this node is %q", spec.ExecutionID, spec.NodeID, s.nodeID)
 	}
@@ -39,5 +43,5 @@ func (s *Starter) StartExecution(ctx context.Context, spec runtime.ExecutionSpec
 	if err != nil {
 		return nil, fmt.Errorf("worker: refusing execution %s: %w", spec.ExecutionID, err)
 	}
-	return s.Start(ctx, StartRequest{Deadline: deadline, Container: container})
+	return s.Start(ctx, StartRequest{Deadline: deadline, Container: container, BeforeStart: beforeStart})
 }

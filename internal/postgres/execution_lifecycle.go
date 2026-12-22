@@ -52,6 +52,11 @@ func lockExecutionSandbox(ctx context.Context, tx *sql.Tx, projectID, id string)
 
 // MarkExecutionStarted persists a start only after the assigned worker confirms it.
 func MarkExecutionStarted(ctx context.Context, db *sql.DB, projectID, id, worker string, version int64) error {
+	return MarkExecutionStartedAt(ctx, db, projectID, id, worker, version, time.Time{})
+}
+
+// MarkExecutionStartedAt accepts the engine's start timestamp when available.
+func MarkExecutionStartedAt(ctx context.Context, db *sql.DB, projectID, id, worker string, version int64, observed time.Time) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -60,19 +65,23 @@ func MarkExecutionStarted(ctx context.Context, db *sql.DB, projectID, id, worker
 	if err := lockExecutionSandbox(ctx, tx, projectID, id); err != nil {
 		return err
 	}
+	var start *time.Time
+	if !observed.IsZero() {
+		start = &observed
+	}
 	var started time.Time
 	err = tx.QueryRowContext(ctx, `
 		WITH current_operation AS MATERIALIZED (
 			SELECT project_id,id,attempt_version FROM sandbox_operations
 			WHERE project_id=$1 AND id=$2 AND result IS NULL AND attempt_version=$4 FOR UPDATE
 		)
-		UPDATE execution_requests e SET started_at=COALESCE(e.started_at,clock_timestamp())
+		UPDATE execution_requests e SET started_at=COALESCE(e.started_at,LEAST($5::timestamptz,clock_timestamp()))
 		FROM current_operation o JOIN operation_attempts a
 			ON (a.project_id,a.operation_id,a.version)=(o.project_id,o.id,o.attempt_version)
 		WHERE (e.project_id,e.id)=(o.project_id,o.id) AND a.worker_id=$3
 			AND a.result IS NULL AND a.lease_expires_at > clock_timestamp()
 		RETURNING e.started_at
-	`, projectID, id, worker, version).Scan(&started)
+	`, projectID, id, worker, version, start).Scan(&started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrOperationLeaseConflict
 	}
@@ -106,6 +115,17 @@ func ExecutionStopReason(ctx context.Context, db *sql.DB, projectID, id, worker 
 
 // FinishExecution closes the worker attempt and releases its queue slot in one transaction.
 func FinishExecution(ctx context.Context, db *sql.DB, projectID, id, worker string, version int64, outcome execution.Outcome) error {
+	return finishExecution(ctx, db, projectID, id, worker, version, outcome, false)
+}
+
+// FinishRecoveredExecution settles an expired attempt only after node cleanup.
+func FinishRecoveredExecution(ctx context.Context, db *sql.DB, projectID, id, worker string, version int64) error {
+	return finishExecution(ctx, db, projectID, id, worker, version, execution.Outcome{
+		Status: "interrupted", Reason: "result_unknown", LogStatus: "interrupted",
+	}, true)
+}
+
+func finishExecution(ctx context.Context, db *sql.DB, projectID, id, worker string, version int64, outcome execution.Outcome, recovering bool) error {
 	result, err := executionOperationResult(outcome)
 	if err != nil {
 		return err
@@ -118,15 +138,35 @@ func FinishExecution(ctx context.Context, db *sql.DB, projectID, id, worker stri
 	if err := lockExecutionSandbox(ctx, tx, projectID, id); err != nil {
 		return err
 	}
-	if err := FinishOperation(ctx, tx, projectID, id, worker, version, result); err != nil {
+	if recovering {
+		var owner string
+		err := tx.QueryRowContext(ctx, `
+			SELECT s.worker_id FROM sandboxes s
+			JOIN sandbox_operations o ON (o.project_id,o.sandbox_id)=(s.project_id,s.id)
+			JOIN worker_nodes n ON n.id=s.worker_id
+			WHERE o.project_id=$1 AND o.id=$2 AND s.worker_id=$3 AND n.lease_until>clock_timestamp()
+		`, projectID, id, worker).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrOperationLeaseConflict
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := finishOperation(ctx, tx, projectID, id, worker, version, result, recovering); err != nil {
 		return err
+	}
+	var end *time.Time
+	if !outcome.FinishedAt.IsZero() {
+		end = &outcome.FinishedAt
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE execution_requests e
-		SET terminal_status=$4, reason=NULLIF($5,''), exit_code=$6, log_status=$7, finished_at=a.finished_at
+		SET terminal_status=$4, reason=NULLIF($5,''), exit_code=$6, log_status=$7,
+			finished_at=GREATEST(e.started_at,LEAST($8::timestamptz,a.finished_at))
 		FROM operation_attempts a
 		WHERE e.project_id=$1 AND e.id=$2 AND (a.project_id,a.operation_id,a.version)=(e.project_id,e.id,$3)
-	`, projectID, id, version, outcome.Status, outcome.Reason, outcome.ExitCode, outcome.LogStatus); err != nil {
+	`, projectID, id, version, outcome.Status, outcome.Reason, outcome.ExitCode, outcome.LogStatus, end); err != nil {
 		return err
 	}
 	if _, err := ReleaseProjectQuota(ctx, tx, projectID, QueuedOperationQuota, id); err != nil {
@@ -152,7 +192,7 @@ func executionOperationResult(outcome execution.Outcome) (OperationResult, error
 			if outcome.ExitCode != nil && *outcome.ExitCode > 0 {
 				return OperationFailed, nil
 			}
-		case "platform_error", "workspace_error":
+		case "platform_error", "workspace_error", "out_of_memory":
 			return OperationFailed, nil
 		}
 	case "timed_out":

@@ -1440,6 +1440,7 @@ components:
             - user_exit
             - platform_error
             - workspace_error
+            - out_of_memory
             - timeout
             - canceled
             - result_unknown

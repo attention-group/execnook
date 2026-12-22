@@ -66,6 +66,8 @@ type StartRequest struct {
 	// Container is the container request. NodeID and Name are filled in by
 	// Start from the starter's node and the deterministic container name.
 	Container runtime.ExecRequest
+	// BeforeStart prepares local observation while the container is still stopped.
+	BeforeStart func(context.Context, string) error
 }
 
 // Start records the deadline, creates the container and starts it.
@@ -122,6 +124,11 @@ func (s *Starter) Start(ctx context.Context, req StartRequest) (*runtime.Contain
 	ref := name
 	if info != nil && info.ID != "" {
 		ref = info.ID
+	}
+	if req.BeforeStart != nil {
+		if err := req.BeforeStart(ctx, ref); err != nil {
+			return nil, fmt.Errorf("worker: %s observation setup failed: %w", name, err)
+		}
 	}
 	if err := s.engine.Start(ctx, ref); err != nil {
 		return nil, fmt.Errorf("worker: %s may have been created but did not start: %w", name, err)

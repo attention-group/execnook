@@ -592,6 +592,12 @@ type WaitError struct {
 // kills it. Stopping a container that is not running succeeds, and so does
 // stopping one that has already been removed: the caller asked for it to be gone.
 func (l *Lifecycle) Stop(ctx context.Context, ref string, grace time.Duration) error {
+	_, err := l.StopWithResult(ctx, ref, grace)
+	return err
+}
+
+// StopWithResult reports whether the Engine accepted a stop for a live container.
+func (l *Lifecycle) StopWithResult(ctx context.Context, ref string, grace time.Duration) (bool, error) {
 	seconds := int(grace / time.Second)
 	if seconds < 0 {
 		seconds = 0
@@ -602,13 +608,15 @@ func (l *Lifecycle) Stop(ctx context.Context, ref string, grace time.Duration) e
 		path:   "/containers/" + url.PathEscape(ref) + "/stop?t=" + strconv.Itoa(seconds),
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch status {
-	case http.StatusNoContent, http.StatusNotModified, http.StatusNotFound:
-		return nil
+	case http.StatusNoContent:
+		return true, nil
+	case http.StatusNotModified, http.StatusNotFound:
+		return false, nil
 	default:
-		return apiError("stop", status, body)
+		return false, apiError("stop", status, body)
 	}
 }
 
