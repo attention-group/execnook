@@ -33,9 +33,9 @@ func TestManagedSandboxLifecyclePostgres(t *testing.T) {
 	}
 	exec("INSERT INTO projects (id, name) VALUES ($1, 'managed')", project)
 	exec(`INSERT INTO template_versions
-        (project_id, id, name, version, image_ref, cpu_millicores, memory_bytes, workspace_bytes, pids_limit)
-        VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64), 750, 1073741824, 3221225472, 128),
-               ($1, 'v2', 'example', '2', 'example/alpine@sha256:' || repeat('b', 64), 1000, 2147483648, 4294967296, 256)`, project)
+        (project_id, id, name, version, image_ref, cpu_millicores, memory_bytes, workspace_bytes, pids_limit, approval_state)
+        VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64), 750, 1073741824, 3221225472, 128, 'approved'),
+               ($1, 'v2', 'example', '2', 'example/alpine@sha256:' || repeat('b', 64), 1000, 2147483648, 4294967296, 256, 'approved')`, project)
 	for _, query := range []string{
 		"UPDATE template_versions SET cpu_millicores=1 WHERE project_id=$1 AND id='v1'",
 		"UPDATE template_versions SET image_ref='example/alpine@sha256:' || repeat('c', 64) WHERE project_id=$1 AND id='v1'",

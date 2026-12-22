@@ -48,8 +48,8 @@ func TestInitRunnerWithPostgresControlPlane(t *testing.T) {
 	}
 	exec("INSERT INTO projects (id, name) VALUES ($1, 'worker-init')", project)
 	exec(`INSERT INTO template_versions
-		(project_id, id, name, version, image_ref, cpu_millicores, memory_bytes, workspace_bytes, pids_limit)
-		VALUES ($1, 'v1', 'init', '1', 'example/alpine@sha256:' || repeat('a', 64), 250, 536870912, 8388608, 32)`, project)
+		(project_id, id, name, version, image_ref, cpu_millicores, memory_bytes, workspace_bytes, pids_limit, approval_state)
+		VALUES ($1, 'v1', 'init', '1', 'example/alpine@sha256:' || repeat('a', 64), 250, 536870912, 8388608, 32, 'approved')`, project)
 	exec("INSERT INTO project_quota_limits (project_id, resource, maximum) VALUES ($1, 'sandboxes', 5), ($1, 'queued_operations', 5)", project)
 	exec(`INSERT INTO worker_nodes (id, disk_id, accepting, lease_until, cpu_millicores, memory_bytes, workspace_bytes, pids_limit)
 		VALUES ($1, 'disk-1', true, clock_timestamp() + interval '1 hour', 1000, 1073741824, 1073741824, 128),

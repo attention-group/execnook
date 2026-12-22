@@ -39,6 +39,12 @@ curl -sS -X POST http://127.0.0.1:8080/v1/projects/example/sandboxes \
 
 创建返回 HTTP 202，不阻塞等待节点初始化。到期与删除都会发起清理，`cleanup_status` 会保留节点确认进度。节点确认物理清理完成后释放沙盒配额。没有可用节点或可用容量时，新的创建请求返回 HTTP 503。 Worker 的工作区初始化和物理回收需要节点侧接入。
 
+### 管理模板版本
+
+已有模板保留升级前的可用状态。新建不可变版本默认为 `pending`，完成 OCI 验证并由平台运营者批准后才能用于创建沙盒。在项目下使用 `GET /v1/projects/{projectID}/templates` 查询已批准版本。
+
+平台运营者调用 `PUT /v1/admin/template-versions/{versionID}/approval?project_id=example`，发送 `action` 为 `approve`、`disable` 或 `revoke`。停用阻止新建，紧急撤销还会排队清理使用该版本的活动沙盒，并要求记录原因。对同一地址发起 GET 可查看状态和最近的审核记录。模板运营者凭据由可信数据库操作员独立预配；服务只存凭据摘要。
+
 ### 提交执行请求
 
 使用有 `execute` 权限的项目令牌向已就绪的沙盒提交命令。
@@ -220,6 +226,7 @@ psql -X -d execnook -f migrations/0013_upload_content.sql
 psql -X -d execnook -f migrations/0014_upload_completion.sql
 psql -X -d execnook -f migrations/0015_execution_lifecycle.sql
 psql -X -d execnook -f migrations/0016_execution_memory_outcome.sql
+psql -X -d execnook -f migrations/0017_template_approval.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。

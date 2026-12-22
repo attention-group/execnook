@@ -108,7 +108,7 @@ func CreateManagedSandbox(ctx context.Context, db *sql.DB, projectID, key, templ
 	var resources templateResources
 	if err := tx.QueryRowContext(ctx, `
 		SELECT cpu_millicores, memory_bytes, workspace_bytes, pids_limit
-		FROM template_versions WHERE project_id=$1 AND id=$2 AND name IS NOT NULL FOR SHARE
+		FROM template_versions WHERE project_id=$1 AND id=$2 AND name IS NOT NULL AND approval_state='approved' FOR SHARE
 	`, projectID, templateID).Scan(&resources.cpu, &resources.memory, &resources.workspace, &resources.pids); err != nil {
 		return ManagedSandbox{}, err
 	}

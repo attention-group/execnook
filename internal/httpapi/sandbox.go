@@ -93,6 +93,9 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 	mux.HandleFunc("GET "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.get))
 	mux.HandleFunc("POST "+collection+"/{id}/renew", authorizeProject(routes.service.Authorize, routes.renew))
 	mux.HandleFunc("DELETE "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.delete))
+	if templates, ok := service.(templateService); ok {
+		mountTemplates(mux, templates)
+	}
 	if executions, ok := service.(executionService); ok {
 		mux.HandleFunc("POST "+collection+"/{id}/executions", authorizeProject(routes.service.Authorize, executionRoutes{service: executions}.submit))
 	}
@@ -176,28 +179,10 @@ func (h sandboxRoutes) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h sandboxRoutes) list(w http.ResponseWriter, r *http.Request) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 {
-		writeAPIError(w, ErrInvalidRequest)
+	after, limit, err := decodePageRequest(r)
+	if err != nil {
+		writeAPIError(w, err)
 		return
-	}
-	limit := defaultPageLimit
-	if query.Has("limit") {
-		limit, err = strconv.Atoi(query.Get("limit"))
-		if err != nil || limit < 1 {
-			writeAPIError(w, ErrInvalidRequest)
-			return
-		}
-		limit = min(limit, maxPageLimit)
-	}
-	var after string
-	if query.Has("cursor") {
-		cursor, err := base64.RawURLEncoding.Strict().DecodeString(query.Get("cursor"))
-		if err != nil || len(cursor) == 0 || !utf8.Valid(cursor) || strings.ContainsRune(string(cursor), 0) {
-			writeAPIError(w, ErrInvalidRequest)
-			return
-		}
-		after = string(cursor)
 	}
 
 	items, err := h.service.List(r.Context(), r.PathValue("projectID"), after, limit+1)
@@ -333,4 +318,28 @@ func bearerCredential(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return parts[1], true
+}
+
+func decodePageRequest(r *http.Request) (string, int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 {
+		return "", 0, ErrInvalidRequest
+	}
+	limit := defaultPageLimit
+	if query.Has("limit") {
+		limit, err = strconv.Atoi(query.Get("limit"))
+		if err != nil || limit < 1 {
+			return "", 0, ErrInvalidRequest
+		}
+		limit = min(limit, maxPageLimit)
+	}
+	var after string
+	if query.Has("cursor") {
+		cursor, err := base64.RawURLEncoding.Strict().DecodeString(query.Get("cursor"))
+		if err != nil || len(cursor) == 0 || !utf8.Valid(cursor) || strings.ContainsRune(string(cursor), 0) {
+			return "", 0, ErrInvalidRequest
+		}
+		after = string(cursor)
+	}
+	return after, limit, nil
 }

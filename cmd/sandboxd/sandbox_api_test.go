@@ -41,8 +41,8 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 		t.Helper()
 		exec("INSERT INTO projects (id, name) VALUES ($1, 'Sandbox API test')", owner)
 		exec("INSERT INTO project_members (project_id, principal_id, role) VALUES ($1, 'owner', 'owner')", owner)
-		exec(`INSERT INTO template_versions (project_id, id, name, version, image_ref, execution_timeout_seconds, execution_env_allowlist)
-			VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64), 60, ARRAY['CI'])`, owner)
+		exec(`INSERT INTO template_versions (project_id, id, name, version, image_ref, execution_timeout_seconds, execution_env_allowlist, approval_state)
+			VALUES ($1, 'v1', 'example', '1', 'example/alpine@sha256:' || repeat('a', 64), 60, ARRAY['CI'], 'approved')`, owner)
 		exec("INSERT INTO project_quota_limits (project_id, resource, maximum) VALUES ($1, 'sandboxes', 4), ($1, 'queued_operations', 4)", owner)
 		_, token, err := postgres.IssueProjectServiceToken(ctx, db, owner, "owner",
 			[]identity.ServiceTokenScope{identity.ServiceTokenExecute}, time.Now().Add(time.Hour))

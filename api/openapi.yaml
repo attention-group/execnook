@@ -997,6 +997,24 @@ paths:
           type: string
           minLength: 1
         required: true
+      - name: project_id
+        in: query
+        description: Specify the project when a version ID is present in more than one project.
+        schema: {type: string, minLength: 1}
+    get:
+      operationId: getTemplateApproval
+      summary: Get the approval state and recent operator activity
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TemplateApprovalStatus'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '500': {$ref: '#/components/responses/Error500'}
     put:
       operationId: setTemplateApproval
       summary: Set template approval
@@ -1348,6 +1366,9 @@ components:
         version:
           type: string
           minLength: 1
+        approval_state:
+          type: string
+          enum: [pending, approved, disabled, revoked]
         resource_profiles:
           type: array
           items:
@@ -1906,8 +1927,34 @@ components:
       properties:
         approved:
           type: boolean
-      required:
-        - approved
+          description: Legacy approve or disable form.
+        action:
+          type: string
+          enum: [approve, disable, revoke]
+        reason:
+          type: string
+          maxLength: 512
+          description: Required for emergency revocation.
+      oneOf:
+        - required: [approved]
+        - required: [action]
+    TemplateApprovalStatus:
+      type: object
+      required: [project_id, template_version, events]
+      properties:
+        project_id: {type: string, minLength: 1}
+        template_version: {$ref: '#/components/schemas/TemplateVersion'}
+        events:
+          type: array
+          items:
+            type: object
+            required: [principal_id, action, prior_state, at]
+            properties:
+              principal_id: {type: string, minLength: 1}
+              action: {type: string, enum: [approve, disable, revoke]}
+              prior_state: {type: string, enum: [pending, approved, disabled, revoked]}
+              reason: {type: string}
+              at: {type: string, format: date-time}
     Quota:
       type: object
       properties:

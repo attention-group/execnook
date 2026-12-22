@@ -25,7 +25,7 @@ func (s sandboxDBService) Ready(ctx context.Context) error {
 			to_regclass('sandbox_renew_keys') IS NOT NULL AND to_regclass('worker_nodes') IS NOT NULL AND
 			to_regclass('worker_credentials') IS NOT NULL AND to_regclass('worker_instances') IS NOT NULL AND
 			to_regclass('execution_requests') IS NOT NULL AND to_regclass('uploads') IS NOT NULL AND
-			(SELECT count(*) FROM execnook_schema_migrations WHERE version IN (14,15,16))=3
+			(SELECT count(*) FROM execnook_schema_migrations WHERE version IN (14,15,16,17))=4
 	`).Scan(&ready)
 	if err == nil && !ready {
 		return httpapi.ErrServiceUnavailable
