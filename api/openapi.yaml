@@ -732,6 +732,7 @@ paths:
     get:
       operationId: downloadArtifact
       summary: Download artifact content
+      description: Requires project artifact read permission. Available after sandbox deletion until the artifact expires.
       responses:
         '200':
           description: Success.
@@ -741,6 +742,11 @@ paths:
                 type: string
                 format: binary
           headers:
+            Content-Length:
+              schema:
+                type: integer
+                format: int64
+                minimum: 0
             Content-Disposition:
               schema:
                 type: string

@@ -2,7 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"io"
+	"mime"
 	"net/http"
+	"path"
+	"strconv"
+	"time"
 
 	"github.com/attention-group/execnook/internal/artifact"
 	"github.com/attention-group/execnook/internal/upload"
@@ -13,6 +18,7 @@ type artifactService interface {
 	AuthorizeArtifacts(context.Context, string, string) error
 	ExportWorkspace(context.Context, string, string, string, artifact.ExportRequest) (upload.Operation, error)
 	GetArtifact(context.Context, string, string) (artifact.Metadata, error)
+	DownloadArtifact(context.Context, artifact.Metadata, io.Writer) error
 }
 
 func mountArtifacts(mux *http.ServeMux, s artifactService) {
@@ -46,4 +52,104 @@ func mountArtifacts(mux *http.ServeMux, s artifactService) {
 		}
 		writeJSON(w, http.StatusOK, result)
 	}))
+	mux.HandleFunc("GET /v1/projects/{projectID}/artifacts/{id}/content", authorizeProject(s.AuthorizeArtifacts, func(w http.ResponseWriter, r *http.Request) {
+		metadata, err := s.GetArtifact(r.Context(), r.PathValue("projectID"), r.PathValue("id"))
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		filename := path.Base(metadata.SourcePath)
+		if metadata.Kind == "archive" {
+			filename += ".tar"
+		}
+		dst := artifactResponse{ResponseWriter: w, remaining: metadata.SizeBytes, filename: filename}
+		if r.Method == http.MethodHead {
+			dst.start(metadata.SizeBytes)
+			return
+		}
+		ctx, cancel := context.WithDeadline(r.Context(), metadata.ExpiresAt)
+		defer cancel()
+		bearer, _ := bearerCredential(r)
+		nextCheck := time.Now().Add(30 * time.Second)
+		dst.authorize = func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if time.Now().Before(nextCheck) {
+				return nil
+			}
+			nextCheck = time.Now().Add(30 * time.Second)
+			return s.AuthorizeArtifacts(ctx, r.PathValue("projectID"), bearer)
+		}
+		err = s.DownloadArtifact(ctx, metadata, &dst)
+		if err == nil && dst.remaining == 0 {
+			err = dst.authorize()
+		} else if err == nil {
+			err = ErrServiceUnavailable
+		}
+		if err != nil {
+			if dst.started {
+				panic(http.ErrAbortHandler)
+			}
+			writeAPIError(w, err)
+			return
+		}
+		if !dst.started {
+			dst.start(metadata.SizeBytes)
+		}
+		if metadata.SizeBytes != 0 {
+			_, _ = w.Write([]byte{dst.last})
+		}
+	}))
+}
+
+// Hold back the last byte until verification succeeds. A client reading the
+// declared Content-Length sees an incomplete body if streaming failed.
+type artifactResponse struct {
+	http.ResponseWriter
+	remaining int64
+	filename  string
+	started   bool
+	last      byte
+	authorize func() error
+}
+
+func (w *artifactResponse) start(size int64) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": w.filename}))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	w.started = true
+}
+
+func (w *artifactResponse) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if int64(len(p)) > w.remaining {
+		return 0, ErrServiceUnavailable
+	}
+	if err := w.authorize(); err != nil {
+		return 0, err
+	}
+	n := len(p)
+	w.remaining -= int64(n)
+	if w.remaining == 0 {
+		w.last = p[n-1]
+		p = p[:n-1]
+	}
+	if len(p) != 0 {
+		if !w.started {
+			w.start(w.remaining + int64(n))
+		}
+		if written, err := w.ResponseWriter.Write(p); written != len(p) || err != nil {
+			if err == nil {
+				err = io.ErrShortWrite
+			}
+			return written, err
+		}
+	}
+	return n, nil
 }

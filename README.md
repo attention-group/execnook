@@ -108,6 +108,8 @@ sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces 
 
 使用该项目的 `artifacts:read` 权限查询 `GET /v1/projects/{projectID}/artifacts/{id}`，读取来源沙盒、导出操作、源路径、大小、摘要及七天有效期。超过有效期返回 HTTP 410。
 
+用同一权限请求 `GET /v1/projects/{projectID}/artifacts/{id}/content` 下载附件。沙盒删除后仍可下载有效产物，使用元数据中的 `size_bytes` 和 `sha256` 核验文件。过期内容返回 HTTP 410，其他项目的产物返回 HTTP 404。连接中断时应丢弃不完整的文件。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。

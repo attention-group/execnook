@@ -533,6 +533,51 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 			}
 			assertUsage(9+2*len(data), 0, 0)
 			t.Log("artifact provenance, cross-project isolation, artifact scope, object digest and exhausted quota verified")
+
+			contentPath := artifactPath + "/content"
+			fileRequest(http.MethodGet, project, contentPath, files, "", "", 403)
+			fileRequest(http.MethodGet, other, contentPath, otherArtifactRead, "", "", 404)
+			fileRequest(http.MethodDelete, project, "/sandboxes/one", execute, "", "", 202)
+			node := project + "-node"
+			engine, err := runtime.NewLifecycleForNode(runtime.Options{SocketPath: os.Getenv("EXECNOOK_NODE_SOCKET")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadlines, err := worker.NewDeadlineStore(filepath.Join(state, "cleanup-deadlines"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			terminator, err := worker.NewSandboxTerminator(deadlines, engine, node, root, 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reclaimer, err := workspace.NewReclaimer(provisioner, terminator, workspace.ProcMounts{}, quota)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cleanup, err := worker.NewCleanupRunner(worker.CleanupRunnerOptions{
+				Source: &worker.PostgresCleanupJobs{DB: db}, Terminator: terminator, Workspace: reclaimer, WorkerID: node,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, ran, err := cleanup.RunOnce(ctx); err != nil || !ran || !result.Succeeded() {
+				t.Fatalf("sandbox cleanup: %+v, ran=%v, err=%v", result, ran, err)
+			}
+			if _, err := os.Stat(alloc.Path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("sandbox workspace still present: %v", err)
+			}
+			fileRequest(http.MethodDelete, project, "/sandboxes/one", execute, "", "", 200)
+			w = fileRequest(http.MethodGet, project, contentPath, artifactRead, "", "", 200)
+			if w.Header().Get("Content-Type") != "application/octet-stream" ||
+				w.Header().Get("Content-Disposition") != "attachment; filename=content" ||
+				w.Header().Get("Content-Length") != fmt.Sprint(len(data)) || fmt.Sprintf("%x", sha256.Sum256(w.Body.Bytes())) != digest {
+				t.Fatal("artifact headers or downloaded digest differ after sandbox cleanup")
+			}
+			exec("UPDATE artifacts SET expires_at=clock_timestamp() WHERE project_id=$1 AND id=$2", project, metadata.ID)
+			fileRequest(http.MethodGet, project, contentPath, artifactRead, "", "", 410)
+			fileRequest(http.MethodGet, other, contentPath, otherArtifactRead, "", "", 404)
+			t.Log("download and digest verified after real workspace teardown; expired artifact rejected")
 		}
 	})
 }
