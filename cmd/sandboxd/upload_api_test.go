@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/attention-group/execnook/internal/artifact"
 	sandboxFiles "github.com/attention-group/execnook/internal/files"
 	"github.com/attention-group/execnook/internal/httpapi"
 	"github.com/attention-group/execnook/internal/identity"
@@ -449,6 +450,89 @@ func TestUploadAPIWithPostgres(t *testing.T) {
 			}
 			assertUsage(9+len(data), 0, 0)
 			t.Logf("real worker published %d bytes through Docker Engine + runsc and released its queue slot", len(published))
+
+			artifactRead := issue(project, identity.ServiceTokenArtifactsRead)
+			otherArtifactRead := issue(other, identity.ServiceTokenArtifactsRead)
+			fileRequest := func(method, owner, route, token, operationKey, body string, status int) *httptest.ResponseRecorder {
+				t.Helper()
+				req := httptest.NewRequest(method, "/v1/projects/"+owner+route, strings.NewReader(body)).WithContext(ctx)
+				req.Header.Set("Authorization", "Bearer "+token)
+				if operationKey != "" {
+					req.Header.Set("Idempotency-Key", operationKey)
+				}
+				if body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				expect(w, status)
+				return w
+			}
+			readOperation := func(w *httptest.ResponseRecorder) upload.Operation {
+				t.Helper()
+				var op upload.Operation
+				if err := json.Unmarshal(w.Body.Bytes(), &op); err != nil {
+					t.Fatal(err)
+				}
+				return op
+			}
+			exportRoute := "/sandboxes/one/exports"
+			const exportBody = `{"kind":"file","path":"src/content"}`
+			fileRequest(http.MethodPost, project, exportRoute, artifactRead, "", exportBody, 403)
+			fileRequest(http.MethodPost, project, exportRoute, files, "", `{"kind":"file","path":"../content"}`, 400)
+			fileRequest(http.MethodPost, project, exportRoute, files, "", `{"kind":"archive","path":"."}`, 400)
+			fileRequest(http.MethodPost, project, exportRoute, files, "content", exportBody, 409)
+			exported := readOperation(fileRequest(http.MethodPost, project, exportRoute, files, "out", exportBody, 202))
+			replay := readOperation(fileRequest(http.MethodPost, project, exportRoute, files, "out", exportBody, 202))
+			if exported.ID != replay.ID || exported.Kind != "export" || exported.Status != "queued" {
+				t.Fatalf("export queue and replay: %+v %+v", exported, replay)
+			}
+			fileRequest(http.MethodPost, project, exportRoute, files, "out", `{"kind":"archive","path":"src"}`, 409)
+			if code := runImportWorker(ctx, []string{"-once", "-node", project + "-node", "-workspace-root", root, "-state-dir", state,
+				"-socket", os.Getenv("EXECNOOK_NODE_SOCKET")}, io.Discard, &stderr); code != 0 {
+				t.Fatalf("export worker exited %d: %s", code, stderr.String())
+			}
+			finished := readOperation(fileRequest(http.MethodGet, project, "/operations/"+exported.ID, files, "", "", 200))
+			if finished.Status != "succeeded" || finished.ArtifactID == "" {
+				t.Fatalf("export outcome: %+v", finished)
+			}
+			artifactPath := "/artifacts/" + finished.ArtifactID
+			fileRequest(http.MethodGet, project, artifactPath, files, "", "", 403)
+			fileRequest(http.MethodGet, other, artifactPath, otherArtifactRead, "", "", 404)
+			w = fileRequest(http.MethodGet, project, artifactPath, artifactRead, "", "", 200)
+			var metadata artifact.Metadata
+			if err := json.Unmarshal(w.Body.Bytes(), &metadata); err != nil || metadata.ID != finished.ArtifactID ||
+				metadata.SourceSandboxID != "one" || metadata.SourceOperationID != exported.ID || metadata.SourcePath != "src/content" ||
+				metadata.Kind != "file" || metadata.SHA256 != digest || metadata.SizeBytes != int64(len(data)) {
+				t.Fatalf("artifact provenance: %+v %v", metadata, err)
+			}
+			object, err := postgres.GetArtifact(ctx, db, project, metadata.ID)
+			if err != nil || strings.Contains(w.Body.String(), object.ObjectKey) {
+				t.Fatalf("artifact object key unavailable or exposed: %v", err)
+			}
+			t.Cleanup(func() {
+				if _, err := store.Delete(context.Background(), object.ObjectKey); err != nil {
+					t.Error(err)
+				}
+			})
+			var downloaded bytes.Buffer
+			download, err := store.Download(ctx, object.ObjectKey, &downloaded, objectstore.DownloadOptions{ExpectedSHA256: digest})
+			if err != nil || !download.Verified || !bytes.Equal(downloaded.Bytes(), data) {
+				t.Fatalf("published object validation: %+v %v", download, err)
+			}
+			assertUsage(9+2*len(data), 0, 0)
+
+			exhausted := readOperation(fileRequest(http.MethodPost, project, exportRoute, files, "quota", exportBody, 202))
+			if code := runImportWorker(ctx, []string{"-once", "-node", project + "-node", "-workspace-root", root, "-state-dir", state,
+				"-socket", os.Getenv("EXECNOOK_NODE_SOCKET")}, io.Discard, &stderr); code != 0 {
+				t.Fatalf("quota worker exited %d: %s", code, stderr.String())
+			}
+			exhausted = readOperation(fileRequest(http.MethodGet, project, "/operations/"+exhausted.ID, files, "", "", 200))
+			if exhausted.Status != "failed" || exhausted.ArtifactID != "" {
+				t.Fatalf("quota did not stop publication: %+v", exhausted)
+			}
+			assertUsage(9+2*len(data), 0, 0)
+			t.Log("artifact provenance, cross-project isolation, artifact scope, object digest and exhausted quota verified")
 		}
 	})
 }

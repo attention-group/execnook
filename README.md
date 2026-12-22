@@ -94,13 +94,19 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X PUT \
 
 使用相同项目的 `files` 令牌查询 `GET /v1/projects/{projectID}/operations/{id}`，其中 `id` 为确认响应中的操作 ID。HTTP 200 返回排队、运行或终态信息。HTTP 202 表示控制面已排队。节点消费者从同一沙盒队列领取导入并使用 gVisor 文件助手校验和原子发布。Worker 确认终态后释放排队额度。
 
-在已注册且持续上报心跳的节点上运行导入消费者。使用节点初始化时的 XFS 工作区和状态目录，沿用 API 的 PostgreSQL 与 S3 环境变量。首次启动前在本地构建下文的文件助手镜像。
+在已注册且持续上报心跳的节点上运行文件操作消费者。使用节点初始化时的 XFS 工作区和状态目录，沿用 API 的 PostgreSQL 与 S3 环境变量。首次启动前在本地构建下文的文件助手镜像。
 
 ```sh
 sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state
 ```
 
-消费者默认持续轮询，可用 `-once` 执行一轮。进程重启后先处理已过期的本节点导入尝试。已验证发布的文件可恢复为成功，结果未知的操作标记为中断并释放队列额度。
+消费者默认持续轮询，可用 `-once` 处理一项导入或导出任务。进程重启后先处理已过期的本节点导入尝试。已验证发布的文件可恢复为成功，结果未知的操作标记为中断并释放队列额度。
+
+### 导出与查询产物
+
+向 `POST /v1/projects/{projectID}/sandboxes/{id}/exports` 提交工作区相对路径和 `kind`，使用项目的 `files` 权限。消费者通过只读 gVisor 文件助手读取，并在上传前预留实际对象字节。只有大小和 SHA-256 重新核验通过后，操作查询才返回 `artifact_id`。
+
+使用该项目的 `artifacts:read` 权限查询 `GET /v1/projects/{projectID}/artifacts/{id}`，读取来源沙盒、导出操作、源路径、大小、摘要及七天有效期。超过有效期返回 HTTP 410。
 
 ## Worker 注册与容量上报
 
@@ -227,6 +233,7 @@ psql -X -d execnook -f migrations/0014_upload_completion.sql
 psql -X -d execnook -f migrations/0015_execution_lifecycle.sql
 psql -X -d execnook -f migrations/0016_execution_memory_outcome.sql
 psql -X -d execnook -f migrations/0017_template_approval.sql
+psql -X -d execnook -f migrations/0018_workspace_artifacts.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。

@@ -27,7 +27,7 @@ func runImportWorker(ctx context.Context, args []string, stdout, stderr io.Write
 	state := flags.String("state-dir", "", "node state directory containing the workspace ledger (required)")
 	socket := flags.String("socket", "", "local Docker Engine socket")
 	image := flags.String("image", files.DefaultHelperImage, "local sandbox file helper image")
-	once := flags.Bool("once", false, "process or recover at most one job")
+	once := flags.Bool("once", false, "process or recover at most one import or export")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -107,24 +107,37 @@ func processImports(ctx context.Context, node, root, state, socket, image, dsn, 
 		return errors.New("invalid object-store configuration")
 	}
 
+	lookupWorkspace := func(id string) (workspace.Allocation, error) {
+		// Initialization can add an allocation while this process is running.
+		provisioner, err := workspace.NewProvisioner(root, state, quota)
+		if err != nil {
+			return workspace.Allocation{}, err
+		}
+		return provisioner.Lookup(id)
+	}
+	exporter, err := files.NewExporter(helper)
+	if err != nil {
+		return err
+	}
+	exports := worker.ExportRunner{DB: db, NodeID: node, Engine: engine, Export: exporter, Store: store, TempDir: state, LookupWorkspace: lookupWorkspace}
 	runner := worker.ImportRunner{
 		DB: db, NodeID: node, Engine: engine, Journal: journal, Recoverer: recoverer,
 		Publish: func(ctx context.Context, req files.ImportRequest) (files.ImportResult, error) {
 			return importer.ImportFromStore(ctx, req, store)
 		},
-		LookupWorkspace: func(id string) (workspace.Allocation, error) {
-			// Initialization can add an allocation after this process started.
-			provisioner, err := workspace.NewProvisioner(root, state, quota)
-			if err != nil {
-				return workspace.Allocation{}, err
-			}
-			return provisioner.Lookup(id)
-		},
+		LookupWorkspace: lookupWorkspace,
 	}
 	for ctx.Err() == nil {
 		ran, err := runner.RunOnce(ctx)
 		if err != nil {
 			return err
+		}
+		if !once || !ran {
+			exported, err := exports.RunOnce(ctx)
+			if err != nil {
+				return err
+			}
+			ran = ran || exported
 		}
 		if once {
 			return nil

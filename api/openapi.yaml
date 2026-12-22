@@ -701,6 +701,9 @@ paths:
               schema: {$ref: '#/components/schemas/Artifact'}
               example:
                 id: art_123
+                source_sandbox_id: sbx_123
+                source_operation_id: op_456
+                source_path: program
                 kind: file
                 size_bytes: 0
                 sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
@@ -1670,6 +1673,9 @@ components:
     Artifact:
       type: object
       properties:
+        source_sandbox_id: {type: string, minLength: 1}
+        source_operation_id: {type: string, minLength: 1}
+        source_path: {type: string, minLength: 1}
         id:
           type: string
           minLength: 1
@@ -1696,6 +1702,9 @@ components:
         - size_bytes
         - sha256
         - expires_at
+        - source_sandbox_id
+        - source_operation_id
+        - source_path
     LogEvent:
       oneOf:
         - type: object

@@ -22,20 +22,29 @@ type Request struct {
 }
 
 func (r *Request) Normalize() error {
-	if r.Path == "" || !utf8.ValidString(r.Path) || path.IsAbs(r.Path) || strings.ContainsAny(r.Path, "\\:\x00") {
+	canonical, err := NormalizeWorkspacePath(r.Path, r.Kind)
+	if err != nil || r.SizeBytes < 0 || !digestPattern.MatchString(r.SHA256) {
 		return ErrInvalidReservation
 	}
-	for _, part := range strings.Split(r.Path, "/") {
+	r.Path = canonical
+	return nil
+}
+
+// NormalizeWorkspacePath checks the common path and representation used for file transfers.
+func NormalizeWorkspacePath(raw, kind string) (string, error) {
+	if raw == "" || !utf8.ValidString(raw) || path.IsAbs(raw) || strings.ContainsAny(raw, "\\:\x00") {
+		return "", ErrInvalidReservation
+	}
+	for _, part := range strings.Split(raw, "/") {
 		if part == ".." {
-			return ErrInvalidReservation
+			return "", ErrInvalidReservation
 		}
 	}
-	r.Path = path.Clean(r.Path)
-	if (r.Kind != "file" && r.Kind != "archive") || (r.Kind == "file" && r.Path == ".") ||
-		r.SizeBytes < 0 || !digestPattern.MatchString(r.SHA256) {
-		return ErrInvalidReservation
+	canonical := path.Clean(raw)
+	if (kind != "file" && kind != "archive") || (kind == "file" && canonical == ".") {
+		return "", ErrInvalidReservation
 	}
-	return nil
+	return canonical, nil
 }
 
 type Session struct {

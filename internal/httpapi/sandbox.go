@@ -93,6 +93,9 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 	mux.HandleFunc("GET "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.get))
 	mux.HandleFunc("POST "+collection+"/{id}/renew", authorizeProject(routes.service.Authorize, routes.renew))
 	mux.HandleFunc("DELETE "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.delete))
+	if artifacts, ok := service.(artifactService); ok {
+		mountArtifacts(mux, artifacts)
+	}
 	if templates, ok := service.(templateService); ok {
 		mountTemplates(mux, templates)
 	}

@@ -138,15 +138,19 @@ func (r *ImportRunner) recover(ctx context.Context, job postgres.ImportJob) erro
 
 // stopHelpers uses trusted node and task labels to fence an abandoned helper before recovery.
 func (r *ImportRunner) stopHelpers(ctx context.Context, job postgres.ImportJob) error {
-	list, err := r.Engine.ListManaged(ctx, r.NodeID)
+	return stopNodeFileHelpers(ctx, r.Engine, r.NodeID, job.ID)
+}
+
+func stopNodeFileHelpers(ctx context.Context, engine CleanupEngine, nodeID, jobID string) error {
+	list, err := engine.ListManaged(ctx, nodeID)
 	if err != nil {
 		return err
 	}
 	match := func(container runtime.ContainerSummary) bool {
 		label := container.Labels[runtime.LabelTask]
-		return container.ManagedByExecnook() && container.Labels[runtime.LabelNode] == r.NodeID &&
+		return container.ManagedByExecnook() && container.Labels[runtime.LabelNode] == nodeID &&
 			container.Labels[runtime.LabelKind] == string(runtime.KindFiles) &&
-			(label == job.ID || label == job.ID+"-recover" || label == job.ID+"-discard")
+			(label == jobID || label == jobID+"-recover" || label == jobID+"-discard")
 	}
 	found := false
 	for _, container := range list {
@@ -154,23 +158,23 @@ func (r *ImportRunner) stopHelpers(ctx context.Context, job postgres.ImportJob) 
 			continue
 		}
 		found = true
-		if err := r.Engine.Stop(ctx, container.ID, defaultStopGrace); err != nil {
+		if err := engine.Stop(ctx, container.ID, defaultStopGrace); err != nil {
 			return err
 		}
-		if err := r.Engine.Remove(ctx, container.ID); err != nil {
+		if err := engine.Remove(ctx, container.ID); err != nil {
 			return err
 		}
 	}
 	if !found {
 		return nil
 	}
-	list, err = r.Engine.ListManaged(ctx, r.NodeID)
+	list, err = engine.ListManaged(ctx, nodeID)
 	if err != nil {
 		return err
 	}
 	for _, container := range list {
 		if match(container) {
-			return fmt.Errorf("import %s helper %s is still present", job.ID, container.ID)
+			return fmt.Errorf("workspace operation %s helper %s is still present", jobID, container.ID)
 		}
 	}
 	return nil

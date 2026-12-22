@@ -123,9 +123,10 @@ func GetFileOperation(ctx context.Context, db *sql.DB, projectID, id string) (up
 func getFileOperation(ctx context.Context, db sandboxStateQuerier, projectID, id string) (upload.Operation, error) {
 	var op upload.Operation
 	err := db.QueryRowContext(ctx, `
-		SELECT id, sandbox_id, kind,
-			COALESCE(result, CASE WHEN attempt_version > 0 THEN 'running' ELSE 'queued' END)
-		FROM sandbox_operations WHERE project_id=$1 AND id=$2 AND kind='import'
-	`, projectID, id).Scan(&op.ID, &op.SandboxID, &op.Kind, &op.Status)
+		SELECT o.id,o.sandbox_id,o.kind,
+			COALESCE(o.result, CASE WHEN o.attempt_version>0 THEN 'running' ELSE 'queued' END),COALESCE(a.id,'')
+		FROM sandbox_operations o LEFT JOIN artifacts a ON (a.project_id,a.operation_id)=(o.project_id,o.id)
+		WHERE o.project_id=$1 AND o.id=$2 AND o.kind IN ('import','export')
+	`, projectID, id).Scan(&op.ID, &op.SandboxID, &op.Kind, &op.Status, &op.ArtifactID)
 	return op, err
 }

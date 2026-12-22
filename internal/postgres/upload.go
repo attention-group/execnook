@@ -57,6 +57,7 @@ func ReserveUpload(ctx context.Context, db *sql.DB, projectID, sandboxID, key st
 			SELECT EXISTS (SELECT 1 FROM sandbox_create_keys WHERE project_id=$1 AND key_hash=$2)
 				OR EXISTS (SELECT 1 FROM sandbox_renew_keys WHERE project_id=$1 AND key_hash=$2)
 				OR EXISTS (SELECT 1 FROM execution_requests WHERE project_id=$1 AND key_hash=$2)
+				OR EXISTS (SELECT 1 FROM export_requests WHERE project_id=$1 AND key_hash=$2)
 		`, projectID, keyHash).Scan(&used); err != nil {
 			return upload.Session{}, err
 		}
