@@ -67,7 +67,40 @@ const (
 	// ChunkTruncated marks the point where the execution output budget was
 	// exhausted. It is stored once per execution and carries no payload.
 	ChunkTruncated ChunkKind = "truncated"
+	// ChunkGap marks a contiguous range of one stream that was lost and can no
+	// longer be recovered: the node spool was full while recording, the spool
+	// was rotated, entries were lost on restart, or the worker went away while
+	// output was in flight. It carries no payload; Offset is where the lost
+	// range starts, DroppedBytes how many bytes are missing (0 when the length
+	// is unknown) and Reason why they are gone.
+	ChunkGap ChunkKind = "gap"
 )
+
+// GapReason names why a range of output was lost. The values mirror the
+// log-event marker reasons of the public API so a gap marker can be published
+// as an interrupted log event without translation.
+type GapReason string
+
+const (
+	// GapStorageUnavailable means output arrived while the node spool was full
+	// and the chunk did not fit; the byte count is exact.
+	GapStorageUnavailable GapReason = "storage_unavailable"
+	// GapRetentionGap means spooled chunks were rotated away or entries were
+	// lost from the spool before they were uploaded.
+	GapRetentionGap GapReason = "retention_gap"
+	// GapWorkerLost means the worker stopped while output was in flight; the
+	// lost length is usually unknown.
+	GapWorkerLost GapReason = "worker_lost"
+)
+
+// ValidGapReason reports whether r can explain a gap marker.
+func ValidGapReason(r GapReason) bool {
+	switch r {
+	case GapStorageUnavailable, GapRetentionGap, GapWorkerLost:
+		return true
+	}
+	return false
+}
 
 // Errors callers branch on.
 var (
@@ -123,6 +156,8 @@ type Chunk struct {
 	Data         []byte    `json:"data,omitempty"`
 	SHA256       string    `json:"sha256,omitempty"`
 	DroppedBytes int64     `json:"dropped_bytes,omitempty"`
+	// Reason is set on gap markers only.
+	Reason GapReason `json:"reason,omitempty"`
 }
 
 // Validate checks the chunk invariants. It is applied before a chunk is
@@ -145,6 +180,9 @@ func (c Chunk) Validate() error {
 		if c.DroppedBytes != 0 {
 			return fmt.Errorf("%w: data chunk carries dropped bytes", ErrInvalidChunk)
 		}
+		if c.Reason != "" {
+			return fmt.Errorf("%w: data chunk carries gap reason %q", ErrInvalidChunk, c.Reason)
+		}
 		sum := sha256.Sum256(c.Data)
 		want := hex.EncodeToString(sum[:])
 		if c.SHA256 != want {
@@ -156,6 +194,19 @@ func (c Chunk) Validate() error {
 		}
 		if c.DroppedBytes < 0 {
 			return fmt.Errorf("%w: negative dropped bytes", ErrInvalidChunk)
+		}
+		if c.Reason != "" {
+			return fmt.Errorf("%w: truncated marker carries gap reason %q", ErrInvalidChunk, c.Reason)
+		}
+	case ChunkGap:
+		if len(c.Data) != 0 || c.SHA256 != "" {
+			return fmt.Errorf("%w: gap marker carries payload", ErrInvalidChunk)
+		}
+		if c.DroppedBytes < 0 {
+			return fmt.Errorf("%w: negative lost bytes", ErrInvalidChunk)
+		}
+		if !ValidGapReason(c.Reason) {
+			return fmt.Errorf("%w: gap reason %q", ErrInvalidChunk, c.Reason)
 		}
 	default:
 		return fmt.Errorf("%w: unknown kind %q", ErrInvalidChunk, string(c.Kind))
@@ -174,6 +225,23 @@ func NewDataChunk(seq uint64, stream Stream, offset int64, data []byte) (Chunk, 
 		Data:   append([]byte(nil), data...),
 		SHA256: hex.EncodeToString(sum[:]),
 	}, nil
+}
+
+// NewGapChunk builds a gap marker for lost bytes starting at offset of a
+// stream. lostBytes is 0 when the lost length is unknown.
+func NewGapChunk(seq uint64, stream Stream, offset, lostBytes int64, reason GapReason) (Chunk, error) {
+	c := Chunk{
+		Seq:          seq,
+		Stream:       stream,
+		Kind:         ChunkGap,
+		Offset:       offset,
+		DroppedBytes: lostBytes,
+		Reason:       reason,
+	}
+	if err := c.Validate(); err != nil {
+		return Chunk{}, err
+	}
+	return c, nil
 }
 
 // ChunkKey returns the deterministic object key of a chunk in the logs object

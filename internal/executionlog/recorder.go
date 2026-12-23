@@ -10,6 +10,12 @@ import (
 // drop. TruncatedAtSeq is zero when truncation happened but the marker chunk
 // could not be stored because the node spool was full; SpoolRejectedChunks
 // then includes the marker.
+//
+// GapChunks and GapBytes count the gap markers that were stored for segments
+// the spool rejected; PendingGapChunks and UnmarkedGapBytes count rejected
+// segments whose marker could not fit yet. A pending gap is retried whenever
+// space becomes available and at Close; what is still pending after Close is
+// annotated by the spool recovery pass once space is freed.
 type Summary struct {
 	ExecutionID         string `json:"execution_id"`
 	Chunks              int    `json:"chunks"`
@@ -21,7 +27,27 @@ type Summary struct {
 	TruncatedAtSeq      uint64 `json:"truncated_at_seq,omitempty"`
 	SpoolRejectedBytes  int64  `json:"spool_rejected_bytes"`
 	SpoolRejectedChunks int    `json:"spool_rejected_chunks"`
+	GapChunks           int    `json:"gap_chunks"`
+	GapBytes            int64  `json:"gap_bytes"`
+	PendingGapChunks    int    `json:"pending_gap_chunks"`
+	UnmarkedGapBytes    int64  `json:"unmarked_gap_bytes"`
 	LastSeq             uint64 `json:"last_seq"`
+}
+
+// pendingGap tracks a byte range of one stream that the spool rejected and
+// that still needs an explicit gap marker.
+type pendingGap struct {
+	stream Stream
+	offset int64
+	bytes  int64
+}
+
+// pendingTruncation remembers the truncation marker that could not be stored
+// because the spool was full so it can be retried when space frees up.
+type pendingTruncation struct {
+	stream  Stream
+	offset  int64
+	dropped int64
 }
 
 // Recorder splits one execution's stdout and stderr into chunks, assigns their
@@ -50,6 +76,10 @@ type Recorder struct {
 	chunks         int
 	rejectedBytes  int64
 	rejectedChunks int
+	pendingGaps    []pendingGap
+	gapChunks      int
+	gapBytes       int64
+	truncPending   *pendingTruncation
 }
 
 // NewRecorder opens a recorder for one execution. A valid execution identifier
@@ -97,6 +127,10 @@ func NewRecorder(spool *Spool, executionID string, chunkBytes, executionBytes in
 			r.truncated = true
 			r.truncSeq = c.Seq
 			r.dropped += c.DroppedBytes
+			r.placeStreamOffset(c.Stream, c.Offset, c.DroppedBytes)
+		case ChunkGap:
+			r.gapChunks++
+			r.gapBytes += c.DroppedBytes
 			r.placeStreamOffset(c.Stream, c.Offset, c.DroppedBytes)
 		}
 	}
@@ -161,6 +195,12 @@ func (r *Recorder) Write(stream Stream, p []byte) (int, error) {
 	}
 	total := len(p)
 	for len(p) > 0 {
+		if len(r.pendingGaps) > 0 {
+			// Space may have been freed by a concurrent flush: annotate the
+			// rejected range before the next stored chunk so sequence order
+			// matches stream order.
+			r.materializeGapsLocked()
+		}
 		if r.truncated {
 			r.advanceStreamOffset(stream, int64(len(p)))
 			r.dropped += int64(len(p))
@@ -195,6 +235,7 @@ func (r *Recorder) Write(stream Stream, p []byte) (int, error) {
 			if errors.Is(err, ErrSpoolFull) {
 				r.rejectedChunks++
 				r.rejectedBytes += take
+				r.recordPendingGapLocked(stream, offset, take)
 				r.advanceStreamOffset(stream, take)
 				p = p[take:]
 				continue
@@ -215,6 +256,7 @@ func (r *Recorder) Write(stream Stream, p []byte) (int, error) {
 // truncated (the byte budget is already exhausted), and TruncatedAtSeq stays
 // zero so the gap recovery can see the marker is missing.
 func (r *Recorder) emitTruncationLocked(stream Stream, offset, dropped int64) {
+	r.materializeGapsLocked()
 	marker := Chunk{
 		Seq:          r.lastSeq + 1,
 		Stream:       stream,
@@ -226,6 +268,9 @@ func (r *Recorder) emitTruncationLocked(stream Stream, offset, dropped int64) {
 		r.truncated = true
 		r.truncSeq = 0
 		r.rejectedChunks++
+		if r.truncPending == nil {
+			r.truncPending = &pendingTruncation{stream: stream, offset: offset, dropped: dropped}
+		}
 		return
 	}
 	r.truncated = true
@@ -234,11 +279,71 @@ func (r *Recorder) emitTruncationLocked(stream Stream, offset, dropped int64) {
 	r.chunks++
 }
 
+// recordPendingGapLocked extends or opens the run of lost bytes recorded for
+// a stream when the spool rejected a chunk.
+func (r *Recorder) recordPendingGapLocked(stream Stream, offset, lost int64) {
+	if n := len(r.pendingGaps); n > 0 {
+		last := &r.pendingGaps[n-1]
+		if last.stream == stream && last.offset+last.bytes == offset {
+			last.bytes += lost
+			return
+		}
+	}
+	r.pendingGaps = append(r.pendingGaps, pendingGap{stream: stream, offset: offset, bytes: lost})
+}
+
+// materializeGapsLocked stores gap markers for pending rejected ranges while
+// the spool accepts them. A marker that still does not fit stays pending
+// without being counted as a new rejection: the bytes were already counted
+// when the chunk itself was rejected.
+func (r *Recorder) materializeGapsLocked() {
+	for len(r.pendingGaps) > 0 {
+		g := r.pendingGaps[0]
+		marker, err := NewGapChunk(r.lastSeq+1, g.stream, g.offset, g.bytes, GapStorageUnavailable)
+		if err != nil {
+			return
+		}
+		if _, err := r.spool.Append(r.executionID, marker); err != nil {
+			return
+		}
+		r.lastSeq = marker.Seq
+		r.chunks++
+		r.gapChunks++
+		r.gapBytes += g.bytes
+		r.pendingGaps = r.pendingGaps[1:]
+	}
+}
+
+// retryTruncationLocked stores the truncation marker that was rejected when
+// the budget ran out, if the spool has room for it now.
+func (r *Recorder) retryTruncationLocked() {
+	if !r.truncated || r.truncSeq != 0 || r.truncPending == nil {
+		return
+	}
+	p := *r.truncPending
+	marker := Chunk{
+		Seq:          r.lastSeq + 1,
+		Stream:       p.stream,
+		Kind:         ChunkTruncated,
+		Offset:       p.offset,
+		DroppedBytes: p.dropped,
+	}
+	if _, err := r.spool.Append(r.executionID, marker); err != nil {
+		return
+	}
+	r.truncSeq = marker.Seq
+	r.lastSeq = marker.Seq
+	r.chunks++
+	r.truncPending = nil
+}
+
 // Close stops the recorder. Later writes return ErrClosed. Closing an already
 // closed recorder is a no-op.
 func (r *Recorder) Close() Summary {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.materializeGapsLocked()
+	r.retryTruncationLocked()
 	r.closed = true
 	return r.summaryLocked()
 }
@@ -251,6 +356,10 @@ func (r *Recorder) Summary() Summary {
 }
 
 func (r *Recorder) summaryLocked() Summary {
+	var unmarkedBytes int64
+	for _, g := range r.pendingGaps {
+		unmarkedBytes += g.bytes
+	}
 	return Summary{
 		ExecutionID:         r.executionID,
 		Chunks:              r.chunks,
@@ -262,6 +371,10 @@ func (r *Recorder) summaryLocked() Summary {
 		TruncatedAtSeq:      r.truncSeq,
 		SpoolRejectedBytes:  r.rejectedBytes,
 		SpoolRejectedChunks: r.rejectedChunks,
+		GapChunks:           r.gapChunks,
+		GapBytes:            r.gapBytes,
+		PendingGapChunks:    len(r.pendingGaps),
+		UnmarkedGapBytes:    unmarkedBytes,
 		LastSeq:             r.lastSeq,
 	}
 }

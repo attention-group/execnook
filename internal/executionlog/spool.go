@@ -147,7 +147,11 @@ func (s *Spool) Append(executionID string, c Chunk) (int64, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.appendLocked(executionID, b, c)
+}
 
+// appendLocked writes one encoded chunk while the caller holds s.mu.
+func (s *Spool) appendLocked(executionID string, b []byte, c Chunk) (int64, error) {
 	dir := s.execDir(executionID)
 	finalPath := filepath.Join(dir, chunkFileName(c.Seq, c.Stream))
 	if _, err := os.Stat(finalPath); err == nil {
@@ -269,7 +273,11 @@ func (s *Spool) Remove(executionID string, seq uint64, stream Stream) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.removeLocked(executionID, seq, stream)
+}
 
+// removeLocked deletes one spooled chunk while the caller holds s.mu.
+func (s *Spool) removeLocked(executionID string, seq uint64, stream Stream) error {
 	dir := s.execDir(executionID)
 	path := filepath.Join(dir, chunkFileName(seq, stream))
 	info, err := os.Stat(path)
