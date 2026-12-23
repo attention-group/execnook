@@ -168,6 +168,10 @@ func (r *ExecutionRunner) run(ctx context.Context, job postgres.ExecutionJob) (e
 			}
 			if !sent {
 				reason = ""
+				break
+			}
+			if _, err := verifyWorkspaceRetained(r.LookupWorkspace, job.SandboxID, allocation.Path); err != nil {
+				return execution.Outcome{Status: "failed", Reason: "workspace_error", LogStatus: "interrupted"}, err
 			}
 			break
 		}
@@ -220,6 +224,13 @@ func (r *ExecutionRunner) stopRunning(ctx context.Context, id string) (*runtime.
 	sent, err := r.Engine.StopWithResult(ctx, id, defaultStopGrace)
 	if err != nil {
 		return nil, false, err
+	}
+	gone, err := waitNotRunning(ctx, r.Engine, id)
+	if err != nil {
+		return nil, false, err
+	}
+	if gone {
+		return nil, sent, nil
 	}
 	view, err := r.Engine.Inspect(ctx, id)
 	if err != nil {
