@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,6 +38,9 @@ type Lifecycle struct {
 	socket string
 	policy RetryPolicy
 	sleep  func(context.Context, time.Duration) error
+	// observerMu guards observer so telemetry can be attached while calls run.
+	observerMu sync.RWMutex
+	observer   DockerCallObserver
 }
 
 // apiPrefix pins the Engine API version. The proxy paths used here
@@ -170,6 +174,14 @@ type engineRequest struct {
 // body. A nil error means the Engine answered, whatever the status: only
 // transport failures and retry exhaustion are errors here.
 func (l *Lifecycle) call(ctx context.Context, req engineRequest) (int, []byte, error) {
+	start := time.Now()
+	status, body, err := l.callWithRetries(ctx, req)
+	l.observeCall(req.op, start, err)
+	return status, body, err
+}
+
+// callWithRetries performs the bounded retry loop behind call.
+func (l *Lifecycle) callWithRetries(ctx context.Context, req engineRequest) (int, []byte, error) {
 	var lastErr error
 	for attempt := 0; attempt < l.policy.Attempts; attempt++ {
 		if attempt > 0 {
