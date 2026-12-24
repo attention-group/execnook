@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/attention-group/execnook/internal/quota"
 )
 
 // SandboxService exposes the sandbox operations needed by the HTTP routes.
@@ -27,6 +29,11 @@ type SandboxService interface {
 	List(ctx context.Context, projectID, after string, limit int) ([]Sandbox, error)
 	Renew(ctx context.Context, projectID, id, key string, ttlSeconds int64) (Sandbox, error)
 	Delete(ctx context.Context, projectID, id string) (Sandbox, error)
+}
+
+type usageService interface {
+	AuthorizeUsage(ctx context.Context, projectID, bearer string) error
+	GetUsage(ctx context.Context, projectID string) (quota.Usage, error)
 }
 
 type CreateRequest struct {
@@ -93,6 +100,17 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 	mux.HandleFunc("GET "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.get))
 	mux.HandleFunc("POST "+collection+"/{id}/renew", authorizeProject(routes.service.Authorize, routes.renew))
 	mux.HandleFunc("DELETE "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.delete))
+	if usage, ok := service.(usageService); ok {
+		mux.HandleFunc("GET /v1/projects/{projectID}/usage", authorizeProject(usage.AuthorizeUsage, func(w http.ResponseWriter, r *http.Request) {
+			result, err := usage.GetUsage(r.Context(), r.PathValue("projectID"))
+			if err != nil {
+				writeAPIError(w, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, result)
+		}))
+	}
 	if artifacts, ok := service.(artifactService); ok {
 		mountArtifacts(mux, artifacts)
 	}

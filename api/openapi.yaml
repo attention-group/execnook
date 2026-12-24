@@ -769,6 +769,8 @@ paths:
     get:
       operationId: getUsage
       summary: Get project usage
+      description: Requires the project service token scope `usage:read`. Returns a control-plane
+        snapshot of committed usage, reservations and resources awaiting reclamation.
       responses:
         '200':
           description: Success.
@@ -1776,24 +1778,46 @@ components:
         sandboxes:
           type: integer
           minimum: 0
+          description: Ready sandboxes within their lifetime.
         active_executions:
           type: integer
           minimum: 0
+          description: Started executions without a terminal outcome.
         queued_operations:
           type: integer
           minimum: 0
+          description: Unclaimed, unfinished user operations, including sandbox initialization.
         workspace_bytes:
           type: integer
           minimum: 0
+          description: Configured workspace capacity of ready sandboxes.
         object_bytes:
           type: integer
           minimum: 0
+          description: Charged bytes of published, unexpired artifacts.
+        reserved:
+          type: object
+          required: [sandboxes, workspace_bytes, queue_slots, object_bytes]
+          properties:
+            sandboxes: {type: integer, minimum: 0}
+            workspace_bytes: {type: integer, minimum: 0}
+            queue_slots: {type: integer, minimum: 0, description: Upload slots still held before an import is queued.}
+            object_bytes: {type: integer, minimum: 0, description: Charged bytes held for pending uploads and unpublished exports.}
+        pending_reclaim:
+          type: object
+          required: [sandboxes, workspace_bytes, object_bytes]
+          properties:
+            sandboxes: {type: integer, minimum: 0}
+            workspace_bytes: {type: integer, minimum: 0}
+            object_bytes: {type: integer, minimum: 0, description: Charged bytes awaiting cleanup after expiry or completed import.}
       required:
         - sandboxes
         - active_executions
         - queued_operations
         - workspace_bytes
         - object_bytes
+        - reserved
+        - pending_reclaim
     AuditEvent:
       type: object
       properties:
@@ -1890,6 +1914,7 @@ components:
               - files
               - artifacts:read
               - audit:read
+              - usage:read
           minItems: 1
           uniqueItems: true
         expires_at:
@@ -1917,6 +1942,7 @@ components:
               - files
               - artifacts:read
               - audit:read
+              - usage:read
           minItems: 1
           uniqueItems: true
         expires_at:

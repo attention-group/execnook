@@ -112,6 +112,12 @@ sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces 
 
 下载响应的 `X-Request-ID` 可关联文件审计记录。数据库中的 `file_audit_events` 通过项目、沙盒、操作及产物 ID 关联导入、导出和下载结果。审计存储任务或令牌标识及结果，不保存文件内容或令牌原文。
 
+### 查询项目用量
+
+使用具有 `usage:read` 作用域的项目服务令牌调用 `GET /v1/projects/{projectID}/usage`。响应包含可用沙盒、已启动且未结束的执行、尚未领取的用户操作、可用沙盒的工作区额度，以及未到期产物的计费字节数。
+
+`reserved` 单列正在创建的沙盒及工作区、尚未提交为导入操作的上传队列位，以及进行中的上传和未发布导出的计费字节数。`pending_reclaim` 单列待回收的沙盒及工作区，以及尚占额度的到期对象和已结束导入的暂存对象。工作区字节数表示配置额度，实际磁盘占用由节点计量。待回收对象在清理释放前继续占用配额。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。
@@ -159,6 +165,15 @@ go test -count=1 -run TestNode -v ./internal/runtime/
 EXECNOOK_NODE_SOCKET=/var/run/docker.sock \
 EXECNOOK_NODE_WORKSPACE=/srv/execnook-workspaces \
 go test -count=1 -run '^TestNodeStartExecutionRunsArgvAndPersistsDeadline$' -v ./internal/worker/
+```
+
+在有 XFS 项目配额的测试卷上，以 root 运行以下测试。它会验证停止命令、确认容器退出，并通过下一条命令读取保留的工作区文件。
+
+```sh
+EXECNOOK_NODE_SOCKET=/var/run/docker.sock \
+EXECNOOK_NODE_WORKSPACE=/srv/execnook-workspaces \
+EXECNOOK_XFS_ROOT=/srv/execnook-workspaces \
+go test -count=1 -run TestNodeStopExecution -v ./internal/worker/
 ```
 
 ## 验证 XFS 工作区配额
@@ -239,6 +254,7 @@ psql -X -d execnook -f migrations/0016_execution_memory_outcome.sql
 psql -X -d execnook -f migrations/0017_template_approval.sql
 psql -X -d execnook -f migrations/0018_workspace_artifacts.sql
 psql -X -d execnook -f migrations/0019_file_audit.sql
+psql -X -d execnook -f migrations/0020_usage_scope.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
@@ -264,6 +280,8 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 数据库已初始化时，可以在设置 `EXECNOOK_TEST_POSTGRES_DSN` 后，用 `go test -count=1 -run TestSandboxAPIWithPostgres ./cmd/sandboxd` 验证沙盒 API 和 PostgreSQL 的集成。测试使用临时项目和模拟节点回执。
 
 在已迁移的临时库上设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -run TestUploadAPIWithPostgres ./cmd/sandboxd` 验证上传申请、项目隔离、幂等、并发额度和过期释放。
+
+在同一测试环境运行 `go test -count=1 -run TestProjectUsageAPIWithPostgres ./cmd/sandboxd` 验证项目用量分类和作用域隔离。运行 `go test -count=1 ./internal/executionlog` 验证节点日志暂存上限、轮转和恢复时的缺口标记。
 
 ## 验证 S3 传输与对象写入核对
 
