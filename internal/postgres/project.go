@@ -15,3 +15,13 @@ func LookupProjectRole(ctx context.Context, db sandboxStateQuerier, projectID, p
 	`, projectID, principalID).Scan(&role)
 	return role, err
 }
+
+// LookupOIDCMember resolves only explicitly linked, current project members.
+func LookupOIDCMember(ctx context.Context, db sandboxStateQuerier, projectID, issuer, subject string) (string, error) {
+	var principal string
+	err := db.QueryRowContext(ctx, `
+		SELECT principal_id FROM project_oidc_members
+		WHERE project_id = $1 AND issuer = $2 AND subject = $3
+	`, projectID, issuer, subject).Scan(&principal)
+	return principal, err
+}

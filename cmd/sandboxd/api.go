@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/attention-group/execnook/internal/httpapi"
+	"github.com/attention-group/execnook/internal/identity"
 	"github.com/attention-group/execnook/internal/objectstore"
 )
 
@@ -55,7 +56,19 @@ func runAPI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 		}
-		handler = httpapi.NewControlPlaneHandler(sandboxDBService{db: db, uploads: uploads}, workerDBService{db: db})
+		var oidc *identity.OIDCVerifier
+		issuer := os.Getenv("EXECNOOK_OIDC_ISSUER")
+		audience := os.Getenv("EXECNOOK_OIDC_AUDIENCE")
+		keyFile := os.Getenv("EXECNOOK_OIDC_PUBLIC_KEY_FILE")
+		if issuer != "" || audience != "" || keyFile != "" {
+			key, readErr := os.ReadFile(keyFile)
+			oidc, err = identity.NewOIDCVerifier(issuer, audience, key)
+			if readErr != nil || err != nil {
+				fmt.Fprintln(stderr, "API OIDC configuration is invalid")
+				return 1
+			}
+		}
+		handler = httpapi.NewControlPlaneHandler(sandboxDBService{db: db, uploads: uploads, oidc: oidc}, workerDBService{db: db})
 		sweepCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go sweepManagedSandboxes(sweepCtx, db, log.New(stderr, "", log.LstdFlags))

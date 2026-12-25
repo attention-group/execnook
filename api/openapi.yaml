@@ -769,7 +769,7 @@ paths:
     get:
       operationId: getUsage
       summary: Get project usage
-      description: Requires the project service token scope `usage:read`. Returns a control-plane
+      description: Requires the project scope `usage:read`. Returns a control-plane
         snapshot of committed usage, reservations and resources awaiting reclamation.
       responses:
         '200':
@@ -1265,6 +1265,12 @@ components:
     Bearer:
       type: http
       scheme: bearer
+      description: |
+        Project routes accept a scoped service token or an RS256 JWT access token from the
+        configured OIDC issuer over HTTPS. The API verifies signature, issuer, audience and
+        expiry and resolves the issuer and subject to a current member of the requested project.
+        The space-delimited scope claim must include the permission required by the route.
+        Invalid or unmapped credentials return 401. Insufficient scope returns 403.
     WorkerBearer:
       type: http
       scheme: bearer

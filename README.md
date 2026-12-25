@@ -24,7 +24,7 @@ curl -i http://127.0.0.1:8080/healthz
 
 [v1 OpenAPI 契约](api/openapi.yaml)描述控制面 API。未配置 PostgreSQL 时，服务提供 `/healthz` 和 `/readyz` 两个探针。
 
-应用下列迁移后，通过环境变量 `EXECNOOK_POSTGRES_DSN` 提供控制面数据库连接。重新启动后，`sandboxd api` 提供项目范围内的沙盒创建、列表、查询、续期和删除接口。请求需要项目服务令牌，其中包含 `execute` 权限。创建还需要项目中存在指定的模板版本，配置 `sandboxes` 和 `queued_operations` 限额，并有正常续租且具备资源容量的 Worker。当前资源配置为 `default`，闲置期限默认为 30 分钟，最长寿命为 8 小时。
+应用下列迁移后，通过环境变量 `EXECNOOK_POSTGRES_DSN` 提供控制面数据库连接。重新启动后，`sandboxd api` 提供项目范围内的沙盒创建、列表、查询、续期和删除接口。请求需要具备 `execute` 权限的项目服务令牌或 OIDC 用户访问令牌。创建还需要项目中存在指定的模板版本，配置 `sandboxes` 和 `queued_operations` 限额，并有正常续租且具备资源容量的 Worker。当前资源配置为 `default`，闲置期限默认为 30 分钟，最长寿命为 8 小时。
 
 模板版本由数据库操作员预置。新版本需要项目内唯一的 `id` 和 `(name, version)`，镜像引用格式为 `registry/repo@sha256:<digest>`。创建事务用版本的 `cpu_millicores`、`memory_bytes`、`workspace_bytes` 和 `pids_limit` 筛选 Worker，并将具体版本 ID 和资源值写入沙盒。发布更新时使用新的版本 ID。升级前的旧模板记录保留已有沙盒的引用，新建沙盒需要预置带摘要的新版本。
 
@@ -44,6 +44,25 @@ curl -sS -X POST http://127.0.0.1:8080/v1/projects/example/sandboxes \
 已有模板保留升级前的可用状态。新建不可变版本默认为 `pending`，完成 OCI 验证并由平台运营者批准后才能用于创建沙盒。在项目下使用 `GET /v1/projects/{projectID}/templates` 查询已批准版本。
 
 平台运营者调用 `PUT /v1/admin/template-versions/{versionID}/approval?project_id=example`，发送 `action` 为 `approve`、`disable` 或 `revoke`。停用阻止新建，紧急撤销还会排队清理使用该版本的活动沙盒，并要求记录原因。对同一地址发起 GET 可查看状态和最近的审核记录。模板运营者凭据由可信数据库操作员独立预配；服务只存凭据摘要。
+
+### OIDC 用户认证
+
+启用 PostgreSQL 后，给 `sandboxd api` 同时配置以下三个环境变量。全部留空时仅启用原有凭据。配置不完整或公钥无效时 API 启动失败。
+
+| 变量 | 值 |
+| --- | --- |
+| `EXECNOOK_OIDC_ISSUER` | 签发方的 HTTPS 地址，与 `iss` 精确匹配 |
+| `EXECNOOK_OIDC_AUDIENCE` | 为本 API 分配的受众，必须包含在 `aud` 中 |
+| `EXECNOOK_OIDC_PUBLIC_KEY_FILE` | 签发方的 PEM 格式 RSA 公钥文件，至少 2048 位。轮换公钥后重启 API |
+
+管理员在数据库中将签发方和 `sub` 映射到已有项目成员。例如将项目 `example` 的成员 `alice` 关联到组织账号 `u-42`。
+
+```sql
+INSERT INTO project_oidc_members (project_id, issuer, subject, principal_id)
+VALUES ('example', 'https://login.example.org', 'u-42', 'alice');
+```
+
+通过 HTTPS 在 `Authorization: Bearer` 中提交组织签发的 RS256 JWT 访问令牌。令牌须含有效的 `exp` 和非空 `sub`，提供 `nbf` 或 `iat` 时也检查时间。项目接口按空格分隔的 `scope` 逐项检查 `execute`、`files`、`artifacts:read` 或 `usage:read`。无效令牌、未映射的身份及已移除的成员返回 401，已映射但缺少所需权限时返回 403。下载审计将用户记为 `user` 并记录项目成员 ID。Worker 和平台操作员使用各自的凭据。
 
 ### 提交执行请求
 
@@ -114,7 +133,7 @@ sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces 
 
 ### 查询项目用量
 
-使用具有 `usage:read` 作用域的项目服务令牌调用 `GET /v1/projects/{projectID}/usage`。响应包含可用沙盒、已启动且未结束的执行、尚未领取的用户操作、可用沙盒的工作区额度，以及未到期产物的计费字节数。
+使用具有 `usage:read` 作用域的项目服务令牌或 OIDC 用户访问令牌调用 `GET /v1/projects/{projectID}/usage`。响应包含可用沙盒、已启动且未结束的执行、尚未领取的用户操作、可用沙盒的工作区额度，以及未到期产物的计费字节数。
 
 `reserved` 单列正在创建的沙盒及工作区、尚未提交为导入操作的上传队列位，以及进行中的上传和未发布导出的计费字节数。`pending_reclaim` 单列待回收的沙盒及工作区，以及尚占额度的到期对象和已结束导入的暂存对象。工作区字节数表示配置额度，实际磁盘占用由节点计量。待回收对象在清理释放前继续占用配额。
 
@@ -255,11 +274,14 @@ psql -X -d execnook -f migrations/0017_template_approval.sql
 psql -X -d execnook -f migrations/0018_workspace_artifacts.sql
 psql -X -d execnook -f migrations/0019_file_audit.sql
 psql -X -d execnook -f migrations/0020_usage_scope.sql
+psql -X -d execnook -f migrations/0021_oidc_members.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
 
 ## 运行测试
+
+设置 `EXECNOOK_TEST_POSTGRES_DSN` 指向已完成迁移的临时库，运行 `go test -count=1 -run TestOIDC ./cmd/sandboxd`，验证签名、签发方、受众、时效、项目映射、权限和下载审计。运行 `go test -count=1 -run TestTelemetry ./internal/worker` 验证 Worker 阶段耗时、节点故障、清理积压和指标序列上限。
 
 ```sh
 go test ./...

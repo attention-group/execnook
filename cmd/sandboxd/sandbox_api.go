@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/attention-group/execnook/internal/httpapi"
@@ -17,6 +20,7 @@ import (
 type sandboxDBService struct {
 	db      *sql.DB
 	uploads *objectstore.Client
+	oidc    *identity.OIDCVerifier
 }
 
 func (s sandboxDBService) Ready(ctx context.Context) error {
@@ -26,7 +30,7 @@ func (s sandboxDBService) Ready(ctx context.Context) error {
 			to_regclass('sandbox_renew_keys') IS NOT NULL AND to_regclass('worker_nodes') IS NOT NULL AND
 			to_regclass('worker_credentials') IS NOT NULL AND to_regclass('worker_instances') IS NOT NULL AND
 			to_regclass('execution_requests') IS NOT NULL AND to_regclass('uploads') IS NOT NULL AND
-			(SELECT count(*) FROM execnook_schema_migrations WHERE version IN (14,15,16,17,18,20))=6
+			(SELECT count(*) FROM execnook_schema_migrations WHERE version IN (14,15,16,17,18,20,21))=7
 	`).Scan(&ready)
 	if err == nil && !ready {
 		return httpapi.ErrServiceUnavailable
@@ -48,14 +52,38 @@ func (s sandboxDBService) GetUsage(ctx context.Context, projectID string) (quota
 }
 
 func (s sandboxDBService) authorizeScope(ctx context.Context, projectID, bearer string, scope identity.ServiceTokenScope) error {
-	_, allowed, err := postgres.CheckProjectServiceTokenScope(ctx, s.db, projectID, bearer, scope)
-	if errors.Is(err, sql.ErrNoRows) {
-		return httpapi.ErrUnauthenticated
-	}
-	if err == nil && !allowed {
-		return httpapi.ErrPermissionDenied
-	}
+	_, err := s.projectActor(ctx, projectID, bearer, scope)
 	return err
+}
+
+func (s sandboxDBService) projectActor(ctx context.Context, projectID, bearer string, scope identity.ServiceTokenScope) (postgres.FileActor, error) {
+	var actor postgres.FileActor
+	var allowed bool
+	var err error
+	// Service tokens are opaque base64url credentials without separators.
+	if s.oidc != nil && strings.Count(bearer, ".") == 2 {
+		claims, verifyErr := s.oidc.Verify(bearer)
+		if verifyErr != nil {
+			return actor, httpapi.ErrUnauthenticated
+		}
+		actor.Kind = "user"
+		actor.ID, err = postgres.LookupOIDCMember(ctx, s.db, projectID, claims.Issuer, claims.Subject)
+		allowed = slices.Contains(strings.Split(claims.Scope, " "), string(scope))
+	} else {
+		var id int64
+		id, allowed, err = postgres.CheckProjectServiceTokenScope(ctx, s.db, projectID, bearer, scope)
+		actor = postgres.FileActor{Kind: "service_token", ID: strconv.FormatInt(id, 10)}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return actor, httpapi.ErrUnauthenticated
+	}
+	if err != nil {
+		return actor, httpapi.ErrServiceUnavailable
+	}
+	if !allowed {
+		return actor, httpapi.ErrPermissionDenied
+	}
+	return actor, nil
 }
 
 func (s sandboxDBService) Create(ctx context.Context, projectID, key string, req httpapi.CreateRequest) (httpapi.Sandbox, error) {
