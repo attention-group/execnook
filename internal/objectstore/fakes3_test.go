@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeS3 is an in-memory S3-compatible endpoint. It is deliberately strict about
@@ -31,6 +33,10 @@ type fakeS3 struct {
 	calls   []string
 	failOne map[string]int
 	health  int
+
+	listPageSize  int
+	listDropToken bool
+	listFail      int
 }
 
 type fakeObject struct {
@@ -38,7 +44,12 @@ type fakeObject struct {
 	meta        map[string]string
 	contentType string
 	etag        string
+	modified    time.Time
 }
+
+// fakeObjectTime is the deterministic modification time of objects the fake
+// service stores; tests compare it against an injected sweep clock.
+var fakeObjectTime = time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
 type fakeUpload struct {
 	key     string
@@ -95,7 +106,7 @@ func (f *fakeS3) putObject(key string, body []byte, meta map[string]string) {
 	}
 	copied := make([]byte, len(body))
 	copy(copied, body)
-	f.objects[key] = &fakeObject{body: copied, meta: stored, contentType: "application/octet-stream", etag: "etag-" + key}
+	f.objects[key] = &fakeObject{body: copied, meta: stored, contentType: "application/octet-stream", etag: "etag-" + key, modified: fakeObjectTime}
 }
 
 func (f *fakeS3) object(key string) (*fakeObject, bool) {
@@ -146,6 +157,8 @@ func (f *fakeS3) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(f.health)
 	case "list":
 		f.listUploads(w, query)
+	case "list-objects":
+		f.listObjects(w, r, query)
 	case "create":
 		f.create(w, r, key)
 	case "complete":
@@ -193,6 +206,8 @@ func (f *fakeS3) kind(r *http.Request) string {
 		return "abort"
 	case r.Method == http.MethodGet && query.Has("uploads"):
 		return "list"
+	case r.Method == http.MethodGet && query.Get("list-type") == "2":
+		return "list-objects"
 	case r.Method == http.MethodHead && key == "":
 		return "health"
 	case r.Method == http.MethodPut:
@@ -310,7 +325,7 @@ func (f *fakeS3) complete(w http.ResponseWriter, r *http.Request, key, id string
 		joined = append(joined, got...)
 	}
 	meta := upload.meta
-	f.objects[key] = &fakeObject{body: joined, meta: meta, contentType: "application/octet-stream", etag: `"final-` + id + `"`}
+	f.objects[key] = &fakeObject{body: joined, meta: meta, contentType: "application/octet-stream", etag: `"final-` + id + `"`, modified: fakeObjectTime}
 	delete(f.uploads, id)
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><Key>`+key+
@@ -331,7 +346,7 @@ func (f *fakeS3) putWhole(w http.ResponseWriter, r *http.Request, key string) {
 			meta[strings.TrimPrefix(lower, "x-amz-meta-")] = values[0]
 		}
 	}
-	f.objects[key] = &fakeObject{body: body, meta: meta, contentType: r.Header.Get("Content-Type"), etag: `"whole-` + key + `"`}
+	f.objects[key] = &fakeObject{body: body, meta: meta, contentType: r.Header.Get("Content-Type"), etag: `"whole-` + key + `"`, modified: fakeObjectTime}
 	w.Header().Set("ETag", `"whole-`+key+`"`)
 }
 
@@ -389,6 +404,62 @@ func (f *fakeS3) listUploads(w http.ResponseWriter, query url.Values) {
 			`</UploadId><Initiated>2026-05-01T12:00:00.000Z</Initiated></Upload>`)
 	}
 	b.WriteString(`</ListMultipartUploadsResult>`)
+	w.Header().Set("Content-Type", "application/xml")
+	_, _ = io.WriteString(w, b.String())
+}
+
+// listObjectsV2 answers a ListObjectsV2 request over the fake bucket with
+// deterministic XML, including pagination and the two malformed-listing cases
+// the cleanup safety rules depend on.
+func (f *fakeS3) listObjects(w http.ResponseWriter, r *http.Request, query url.Values) {
+	if f.listFail > 0 {
+		f.listFail--
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	prefix := query.Get("prefix")
+	limit := f.listPageSize
+	if raw := query.Get("max-keys"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && (limit == 0 || n < limit) {
+			limit = n
+		}
+	}
+	var keys []string
+	for key := range f.objects {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	start := query.Get("continuation-token")
+	if start != "" {
+		cut := len(keys)
+		for i, key := range keys {
+			if key > start {
+				cut = i
+				break
+			}
+		}
+		keys = keys[cut:]
+	}
+	truncated := false
+	next := ""
+	if limit > 0 && len(keys) > limit {
+		keys = keys[:limit]
+		truncated = true
+		next = keys[len(keys)-1]
+	}
+	var b strings.Builder
+	b.WriteString(`<ListBucketResult><Name>` + f.bucket + `</Name><IsTruncated>` + strconv.FormatBool(truncated) + `</IsTruncated>`)
+	if truncated && !f.listDropToken {
+		b.WriteString(`<NextContinuationToken>` + next + `</NextContinuationToken>`)
+	}
+	for _, key := range keys {
+		obj := f.objects[key]
+		b.WriteString(`<Contents><Key>` + key + `</Key><LastModified>` + obj.modified.UTC().Format(time.RFC3339) +
+			`</LastModified><ETag>&quot;` + obj.etag + `&quot;</ETag><Size>` + strconv.Itoa(len(obj.body)) + `</Size></Contents>`)
+	}
+	b.WriteString(`</ListBucketResult>`)
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = io.WriteString(w, b.String())
 }
