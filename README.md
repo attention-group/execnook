@@ -137,6 +137,30 @@ sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces 
 
 `reserved` 单列正在创建的沙盒及工作区、尚未提交为导入操作的上传队列位，以及进行中的上传和未发布导出的计费字节数。`pending_reclaim` 单列待回收的沙盒及工作区，以及尚占额度的到期对象和已结束导入的暂存对象。工作区字节数表示配置额度，实际磁盘占用由节点计量。待回收对象在清理释放前继续占用配额。
 
+## Go SDK
+
+从 Go 模块导入 `github.com/attention-group/execnook/sdk`。客户端绑定一个项目，使用有 `execute` 权限的 Bearer 令牌。跨主机访问使用 HTTPS。以下示例在已就绪的沙盒中提交命令，调用者为每次逻辑执行生成独立的幂等键。
+
+```go
+func run(ctx context.Context, baseURL, project, token, sandboxID, key string) (sdk.Execution, error) {
+    client, err := sdk.NewClient(baseURL, project, token, nil)
+    if err != nil {
+        return sdk.Execution{}, err
+    }
+    job, err := client.SubmitExecution(ctx, sandboxID, key, sdk.ExecutionRequest{
+        Argv: []string{"go", "test", "./..."}, TimeoutSeconds: 120,
+    })
+    if err != nil {
+        return sdk.Execution{}, err
+    }
+    return client.WaitExecution(ctx, job.ID)
+}
+```
+
+用 `CreateSandbox` 创建后，调用 `WaitSandbox` 并确认 `Status == "ready"`。可用 `ListSandboxes` 分页、`GetSandbox` 查询、`RenewSandbox` 续期和 `DeleteSandbox` 发起清理。客户端默认每个请求超时 30 秒，可传入自定义 `*http.Client`。用 `context.WithTimeout` 限制整个等待过程。
+
+提交后保存执行 ID。取消本地等待后，用新上下文按 ID 调用 `GetExecution` 或 `WaitExecution` 续查。要停止远端命令，调用 `CancelExecution` 后再等待终态。检查 `Status`、`Reason` 和 `ExitCode` 判断命令结果。HTTP 错误可用 `errors.As` 提取 `*sdk.APIError`，读取状态码、错误码和请求 ID。客户端不会自动重提任务。验证命令为 `go test -count=1 ./sdk`。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。
@@ -194,6 +218,8 @@ EXECNOOK_NODE_WORKSPACE=/srv/execnook-workspaces \
 EXECNOOK_XFS_ROOT=/srv/execnook-workspaces \
 go test -count=1 -run TestNodeStopExecution -v ./internal/worker/
 ```
+
+上面的 `TestNode` 还会检查进程数上限、网络隔离与相邻工作区隔离。验证工作区写入上限时，以 root 在同一节点设置下文的 `EXECNOOK_XFS_ROOT` 并保留 socket 和工作区变量，运行 `go test -count=1 -v -run '^TestNodeExecutionStopsAtWorkspaceQuota$' ./internal/runtime/`。
 
 ## 验证 XFS 工作区配额
 
