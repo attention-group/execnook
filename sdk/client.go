@@ -67,27 +67,36 @@ func (c *Client) do(ctx context.Context, method, path, key string, input, output
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/json")
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.send(req, "application/json")
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		problem := &APIError{StatusCode: resp.StatusCode, RequestID: resp.Header.Get("X-Request-ID")}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(problem); err != nil || problem.Message == "" {
-			problem.Message = http.StatusText(resp.StatusCode)
-		}
-		return problem
-	}
 	return json.NewDecoder(resp.Body).Decode(output)
+}
+
+func (c *Client) send(req *http.Request, accept string) (*http.Response, error) {
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", accept)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	problem := &APIError{StatusCode: resp.StatusCode, RequestID: resp.Header.Get("X-Request-ID")}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(problem); err != nil || problem.Message == "" {
+		problem.Message = http.StatusText(resp.StatusCode)
+	}
+	return nil, problem
 }
 
 func wait[T any](ctx context.Context, get func(context.Context, string) (T, error), id string, pending func(T) bool) (T, error) {

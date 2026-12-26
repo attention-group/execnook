@@ -161,6 +161,14 @@ func run(ctx context.Context, baseURL, project, token, sandboxID, key string) (s
 
 提交后保存执行 ID。取消本地等待后，用新上下文按 ID 调用 `GetExecution` 或 `WaitExecution` 续查。要停止远端命令，调用 `CancelExecution` 后再等待终态。检查 `Status`、`Reason` 和 `ExitCode` 判断命令结果。HTTP 错误可用 `errors.As` 提取 `*sdk.APIError`，读取状态码、错误码和请求 ID。客户端不会自动重提任务。验证命令为 `go test -count=1 ./sdk`。
 
+### SDK 文件传输
+
+上传和导出需要 `files` 权限，读取产物需要 `artifacts:read`。用 `sdk.WorkspacePath{Path: "src/input.txt", Kind: "file"}` 指定工作区相对路径，目录传输使用 `Kind: "archive"` 和未压缩的 tar 流。
+
+1. 调用 `client.Upload(ctx, sandboxID, uploadKey, target, src)`。SDK 从 `io.ReadSeeker` 的当前位置计算长度和 SHA-256，回到该位置后按流上传并确认导入。重试同一份内容前复位输入，复用原键。
+2. 用 `client.WaitOperation(ctx, op.ID)` 等待导入，确认 `Status == "succeeded"` 后再使用文件。用 `client.Export(ctx, sandboxID, exportKey, source)` 提交导出，使用独立的幂等键。可按操作 ID 调用 `GetOperation` 或继续等待。
+3. 导出成功后调用 `client.Download(ctx, op.ArtifactID, dst)`。SDK 查询产物元数据，向 `io.Writer` 写入时核验长度和 SHA-256。出错时丢弃已写入的内容。可单独用 `GetArtifact` 查询来源和有效期。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。
