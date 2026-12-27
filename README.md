@@ -137,6 +137,24 @@ sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces 
 
 `reserved` 单列正在创建的沙盒及工作区、尚未提交为导入操作的上传队列位，以及进行中的上传和未发布导出的计费字节数。`pending_reclaim` 单列待回收的沙盒及工作区，以及尚占额度的到期对象和已结束导入的暂存对象。工作区字节数表示配置额度，实际磁盘占用由节点计量。待回收对象在清理释放前继续占用配额。
 
+## sandboxctl
+
+运行 `go build -o sandboxctl ./cmd/sandboxctl`。将具有执行权限的令牌放入环境变量 `EXECNOOK_PROJECT_TOKEN`。以下示例使用已预置的模板版本 ID，命令行参数按原样传给远端程序。
+
+```sh
+set -e
+export EXECNOOK_API_URL=http://127.0.0.1:8080 EXECNOOK_PROJECT=example
+SID=$(./sandboxctl sandbox create --template go-ci-1 --ttl 30m --wait --output id)
+trap './sandboxctl sandbox delete "$SID" >&2' EXIT
+./sandboxctl sandbox get "$SID" --output json
+./sandboxctl sandbox renew "$SID" --ttl 30m
+./sandboxctl exec "$SID" --timeout 2m --wait --output json -- go version
+```
+
+在有源码的沙盒中使用 `--cwd src`。省略 `--wait` 时创建和执行只等待提交结果，保存 `--output id` 输出后，用 `sandbox wait ID` 等待就绪或 `execution wait ID` 取得退出码。等待时 ID 写入标准错误。中断本地等待后仍可续查。用 `execution get ID` 查看状态，`execution cancel ID` 请求取消，`sandbox delete ID` 发起清理。创建、续期和执行默认生成幂等键，跨调用重试同一请求时显式复用 `--key`。
+
+在子命令和所需 ID 后指定 `--project` 覆盖项目，`--output json` 将单个响应写到标准输出。用 `sandbox list --limit 10 --output json` 查询一页，将 `next_cursor` 传给下一次的 `--cursor`。默认显示 ID 与状态。请求成功返回 0，等待创建要求状态为 `ready`。等待执行成功返回 0，用户程序失败透传退出码，超时返回 124，取消返回 130，平台或参数错误返回 125。用户退出码与保留值重合时以 JSON 的 `status`、`reason` 和 `exit_code` 区分。运行 `go test -count=1 ./cmd/sandboxctl` 验证。
+
 ## Go SDK
 
 从 Go 模块导入 `github.com/attention-group/execnook/sdk`。客户端绑定一个项目，使用有 `execute` 权限的 Bearer 令牌。跨主机访问使用 HTTPS。以下示例在已就绪的沙盒中提交命令，调用者为每次逻辑执行生成独立的幂等键。
@@ -194,9 +212,17 @@ VALUES (:'worker_id', decode(:'worker_token_sha256', 'hex'), clock_timestamp() +
 go run ./cmd/sandboxd doctor -socket /var/run/docker.sock
 ```
 
-`doctor` 是只读预检，分别报告 socket、Docker Engine、节点系统和运行时的检查结果。检查失败时返回非零退出码，并给出处理提示。
+`doctor` 默认执行只读预检，分别报告 socket、Docker Engine、节点系统和运行时的检查结果。检查失败时返回非零退出码，并给出处理提示。
 
 省略 `-socket` 时，`doctor` 使用 `DOCKER_HOST` 指定的本地 Unix socket，未设置时使用 `/var/run/docker.sock`。`-timeout` 为每次 Docker Engine 请求设置超时时间，默认 `5s`。
+
+可选参数 `-workspace-root` 通过 `xfs_quota` 检查 XFS 项目配额报表。`-state-dir` 在已有节点状态目录中创建、写入并移除临时文件，验证目录可写。使用示例挂载路径时运行
+
+```sh
+go run ./cmd/sandboxd doctor -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state
+```
+
+参见 [Linux 节点部署说明](deploy/README.md) 配置 systemd 服务并查看诊断日志。
 
 当前容器配置固定使用 `runsc`，禁用网络，以非 root 用户和只读根文件系统运行。容器能否实际启动、资源限额是否生效，需要在目标节点另行验证。
 
