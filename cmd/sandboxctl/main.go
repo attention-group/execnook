@@ -17,6 +17,7 @@ import (
 )
 
 const usage = `sandboxctl sandbox create --template VERSION [--ttl 30m] [--wait]
+sandboxctl audit list|export [--cursor CURSOR] [--limit N]
 sandboxctl sandbox list [--cursor CURSOR] [--limit N]
 sandboxctl sandbox get|wait|delete ID
 sandboxctl sandbox renew ID --ttl 30m
@@ -77,6 +78,8 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 		return o.files(ctx, client, out, diag)
 	case "admin status", "admin approve", "admin disable", "admin revoke":
 		return o.admin(ctx, client, out, diag)
+	case "audit list", "audit export":
+		return o.audit(ctx, client, out, diag)
 	case "sandbox list":
 		return o.list(ctx, client, out, diag)
 	case "exec", "execution get", "execution cancel", "execution wait":
@@ -96,7 +99,7 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	o.cmd = args[0]
 	args = args[1:]
 	switch o.cmd {
-	case "sandbox", "execution", "admin", "artifact", "files", "operation":
+	case "audit", "sandbox", "execution", "admin", "artifact", "files", "operation":
 		if len(args) == 0 {
 			return errors.New(usage)
 		}
@@ -105,7 +108,7 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	}
 
 	switch o.cmd {
-	case "sandbox create", "sandbox list":
+	case "sandbox create", "sandbox list", "audit list", "audit export":
 	case "files upload", "artifact export", "artifact download", "artifact get", "operation get", "operation wait", "admin status", "admin approve", "admin disable", "admin revoke",
 		"sandbox get", "sandbox wait", "sandbox renew", "sandbox delete", "execution get", "execution wait", "execution cancel", "exec":
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
@@ -155,7 +158,7 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	case "sandbox create":
 		fs.StringVar(&o.template, "template", "", "template version ID")
 		fs.BoolVar(&o.wait, "wait", false, "wait for readiness")
-	case "sandbox list":
+	case "sandbox list", "audit list", "audit export":
 		fs.IntVar(&o.limit, "limit", 0, "page size")
 		fs.StringVar(&o.cursor, "cursor", "", "page cursor")
 	case "exec":
@@ -172,6 +175,9 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	}
 	if o.cmd == "files upload" && strings.TrimSpace(o.target) == "" || provided(fs, "kind") && o.kind != "file" && o.kind != "archive" || o.cmd == "admin revoke" && strings.TrimSpace(o.reason) == "" || provided(fs, "download") && o.download == "" {
 		return errors.New(usage)
+	}
+	if provided(fs, "output") && (o.cmd == "audit export" || o.cmd == "audit list" && o.format != "json") {
+		return errors.New("audit list supports JSON and audit export writes JSON Lines to stdout")
 	}
 	if fs.Lookup("key") != nil {
 		if !provided(fs, "key") {

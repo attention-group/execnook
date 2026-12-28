@@ -36,6 +36,10 @@ func (c *Client) CreateSandbox(ctx context.Context, key string, request CreateRe
 }
 
 func (c *Client) ListSandboxes(ctx context.Context, cursor string, limit int) (SandboxPage, error) {
+	return listPage[SandboxPage](ctx, c, "/sandboxes", cursor, limit)
+}
+
+func listPage[T any](ctx context.Context, c *Client, path, cursor string, limit int) (T, error) {
 	query := url.Values{}
 	if cursor != "" {
 		query.Set("cursor", cursor)
@@ -43,8 +47,8 @@ func (c *Client) ListSandboxes(ctx context.Context, cursor string, limit int) (S
 	if limit != 0 {
 		query.Set("limit", strconv.Itoa(limit))
 	}
-	var result SandboxPage
-	err := c.do(ctx, http.MethodGet, "/sandboxes?"+query.Encode(), "", nil, &result)
+	var result T
+	err := c.do(ctx, http.MethodGet, path+"?"+query.Encode(), "", nil, &result)
 	return result, err
 }
 

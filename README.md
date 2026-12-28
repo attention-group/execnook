@@ -62,7 +62,7 @@ INSERT INTO project_oidc_members (project_id, issuer, subject, principal_id)
 VALUES ('example', 'https://login.example.org', 'u-42', 'alice');
 ```
 
-通过 HTTPS 在 `Authorization: Bearer` 中提交组织签发的 RS256 JWT 访问令牌。令牌须含有效的 `exp` 和非空 `sub`，提供 `nbf` 或 `iat` 时也检查时间。项目接口按空格分隔的 `scope` 逐项检查 `execute`、`files`、`artifacts:read` 或 `usage:read`。无效令牌、未映射的身份及已移除的成员返回 401，已映射但缺少所需权限时返回 403。下载审计将用户记为 `user` 并记录项目成员 ID。Worker 和平台操作员使用各自的凭据。
+通过 HTTPS 在 `Authorization: Bearer` 中提交组织签发的 RS256 JWT 访问令牌。令牌须含有效的 `exp` 和非空 `sub`，提供 `nbf` 或 `iat` 时也检查时间。项目接口按空格分隔的 `scope` 逐项检查 `execute`、`files`、`artifacts:read` 、`audit:read` 或 `usage:read`。无效令牌、未映射的身份及已移除的成员返回 401，已映射但缺少所需权限时返回 403。下载审计将用户记为 `user` 并记录项目成员 ID。Worker 和平台操作员使用各自的凭据。
 
 ### 提交执行请求
 
@@ -136,6 +136,19 @@ sandboxd import-worker -node worker-01 -workspace-root /srv/execnook-workspaces 
 使用具有 `usage:read` 作用域的项目服务令牌或 OIDC 用户访问令牌调用 `GET /v1/projects/{projectID}/usage`。响应包含可用沙盒、已启动且未结束的执行、尚未领取的用户操作、可用沙盒的工作区额度，以及未到期产物的计费字节数。
 
 `reserved` 单列正在创建的沙盒及工作区、尚未提交为导入操作的上传队列位，以及进行中的上传和未发布导出的计费字节数。`pending_reclaim` 单列待回收的沙盒及工作区，以及尚占额度的到期对象和已结束导入的暂存对象。工作区字节数表示配置额度，实际磁盘占用由节点计量。待回收对象在清理释放前继续占用配额。
+
+### 项目审计
+
+使用项目服务令牌或已映射的用户凭据，需具备 `audit:read` 权限。调用 `GET /v1/projects/{projectID}/audit-events?limit=50`，再把响应的 `next_cursor` 作为下一页的 `cursor`。每页默认 50 条，最多 100 条。每次读取都重新核验项目权限和可见时间范围。
+
+```sh
+./sandboxctl audit list --limit 10 --output json
+./sandboxctl audit export > events.jsonl
+```
+
+导出逐页读取并按时间倒序写入标准输出，每行一个 JSON 事件。可用 `--cursor` 从给定页继续，`--limit` 控制每页条数。导出失败时输出可能不完整，自动化脚本应检查退出码。
+
+迁移 0022 为每个项目增加 `projects.audit_window_days`，默认展示最近 30 天，允许 1 到 3650 天，每天按 24 小时计算。该设置限制查询与导出，数据库原始记录由运营方另行保留。当前覆盖文件导入、导出、下载及模板审核。主体 ID 带类型前缀，中断映射为失败。缺少请求 ID 时以事件 ID 关联。响应省略模板审核原因、文件内容及凭据。
 
 ## sandboxctl
 
@@ -350,6 +363,7 @@ psql -X -d execnook -f migrations/0018_workspace_artifacts.sql
 psql -X -d execnook -f migrations/0019_file_audit.sql
 psql -X -d execnook -f migrations/0020_usage_scope.sql
 psql -X -d execnook -f migrations/0021_oidc_members.sql
+psql -X -d execnook -f migrations/0022_audit_visibility.sql
 ```
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
@@ -377,6 +391,8 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 数据库已初始化时，可以在设置 `EXECNOOK_TEST_POSTGRES_DSN` 后，用 `go test -count=1 -run TestSandboxAPIWithPostgres ./cmd/sandboxd` 验证沙盒 API 和 PostgreSQL 的集成。测试使用临时项目和模拟节点回执。
 
 在已迁移的临时库上设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -run TestUploadAPIWithPostgres ./cmd/sandboxd` 验证上传申请、项目隔离、幂等、并发额度和过期释放。
+
+用迁移完毕的独立临时库设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -run TestProjectAuditAPIWithPostgres ./cmd/sandboxd`，验证跨项目拒绝、令牌吊销、同时间分页、窗口收窄及敏感字段排除。用 `go test -count=1 -run TestAuditExport ./cmd/sandboxctl` 验证逐页导出。
 
 在同一测试环境运行 `go test -count=1 -run TestProjectUsageAPIWithPostgres ./cmd/sandboxd` 验证项目用量分类和作用域隔离。运行 `go test -count=1 ./internal/executionlog` 验证节点日志暂存上限、轮转和恢复时的缺口标记。
 

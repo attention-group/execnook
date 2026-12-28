@@ -100,6 +100,9 @@ func newSandboxMux(service SandboxService) *http.ServeMux {
 	mux.HandleFunc("GET "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.get))
 	mux.HandleFunc("POST "+collection+"/{id}/renew", authorizeProject(routes.service.Authorize, routes.renew))
 	mux.HandleFunc("DELETE "+collection+"/{id}", authorizeProject(routes.service.Authorize, routes.delete))
+	if events, ok := service.(auditService); ok {
+		mux.HandleFunc("GET /v1/projects/{projectID}/audit-events", authorizeProject(events.AuthorizeAudit, listAudit(events)))
+	}
 	if usage, ok := service.(usageService); ok {
 		mux.HandleFunc("GET /v1/projects/{projectID}/usage", authorizeProject(usage.AuthorizeUsage, func(w http.ResponseWriter, r *http.Request) {
 			result, err := usage.GetUsage(r.Context(), r.PathValue("projectID"))

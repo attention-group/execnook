@@ -794,6 +794,11 @@ paths:
     get:
       operationId: listAuditEvents
       summary: List authorized project audit events
+      description: >
+        Requires audit:read. File operations, downloads and template approvals
+        are ordered newest first inside the project visibility window.
+        The server checks authorization and expiry again on every page.
+        When there was no HTTP request, request_id contains the event ID.
       parameters:
         - {$ref: '#/components/parameters/Cursor'}
         - {$ref: '#/components/parameters/Limit'}
