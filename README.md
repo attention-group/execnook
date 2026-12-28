@@ -155,6 +155,21 @@ trap './sandboxctl sandbox delete "$SID" >&2' EXIT
 
 在子命令和所需 ID 后指定 `--project` 覆盖项目，`--output json` 将单个响应写到标准输出。用 `sandbox list --limit 10 --output json` 查询一页，将 `next_cursor` 传给下一次的 `--cursor`。默认显示 ID 与状态。请求成功返回 0，等待创建要求状态为 `ready`。等待执行成功返回 0，用户程序失败透传退出码，超时返回 124，取消返回 130，平台或参数错误返回 125。用户退出码与保留值重合时以 JSON 的 `status`、`reason` 和 `exit_code` 区分。运行 `go test -count=1 ./cmd/sandboxctl` 验证。
 
+### 工作区文件与产物
+
+```sh
+./sandboxctl files upload "$SID" ./input.txt --to input.txt --wait
+./sandboxctl artifact export "$SID" input.txt --download ./result.txt
+./sandboxctl artifact get "$ARTIFACT_ID" --output json
+./sandboxctl artifact download "$ARTIFACT_ID" ./copy.txt
+```
+
+上传与导出需要 `files` 权限，目录使用 `--kind archive` 和未压缩的 tar 包。复用 `--key` 重试相同请求。省略 `--wait` 时用 `operation get ID` 查看进度或 `operation wait ID --output json` 等待结果并读取导出的 `artifact_id`。导出带 `--download` 会自动等待。读取产物需要 `artifacts:read` 权限。下载只创建新文件并校验大小和 SHA-256，失败后请丢弃目标文件。
+
+### 模板审核
+
+设置 `EXECNOOK_API_URL`、`EXECNOOK_PROJECT` 和独立的 `EXECNOOK_OPERATOR_TOKEN`，执行 `./sandboxctl admin status VERSION --output json` 查看审核事件。将 `status` 换成 `approve`、`disable` 或 `revoke` 即可提交对应操作，撤销需加 `--reason TEXT`。管理命令只读取运营者令牌。服务端对每次请求检查运营者身份和项目范围，用户命令继续使用项目令牌。
+
 ## Go SDK
 
 从 Go 模块导入 `github.com/attention-group/execnook/sdk`。客户端绑定一个项目，使用有 `execute` 权限的 Bearer 令牌。跨主机访问使用 HTTPS。以下示例在已就绪的沙盒中提交命令，调用者为每次逻辑执行生成独立的幂等键。

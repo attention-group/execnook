@@ -22,9 +22,16 @@ sandboxctl sandbox get|wait|delete ID
 sandboxctl sandbox renew ID --ttl 30m
 sandboxctl exec ID [--cwd DIR] [--timeout 5m] [--wait] -- PROGRAM [ARG...]
 sandboxctl execution get|wait|cancel ID
+sandboxctl files upload ID LOCAL --to PATH [--kind file|archive] [--wait]
+sandboxctl operation get|wait ID
+sandboxctl artifact export ID PATH [--kind file|archive] [--wait] [--download DEST]
+sandboxctl artifact get ID
+sandboxctl artifact download ID DEST
+sandboxctl admin status|approve|disable|revoke VERSION [--reason TEXT]
 Set EXECNOOK_API_URL, EXECNOOK_PROJECT and EXECNOOK_PROJECT_TOKEN.
+Admin commands use EXECNOOK_OPERATOR_TOKEN.
 Use --project to override the project, --output json|id for scripts.
-Use --key for repeatable create, renew or exec requests.`
+Use --key for repeatable create, renew, exec, upload or export requests.`
 
 const (
 	platformError = 125
@@ -40,6 +47,7 @@ func main() {
 }
 
 type options struct {
+	path, target, kind, download, reason                 string
 	cmd, id, key, template, cwd, cursor, project, format string
 	ttl, timeout                                         time.Duration
 	wait                                                 bool
@@ -56,11 +64,19 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 		}
 		return report(diag, err)
 	}
-	client, err := sdk.NewClient(os.Getenv("EXECNOOK_API_URL"), o.project, os.Getenv("EXECNOOK_PROJECT_TOKEN"), nil)
+	token := os.Getenv("EXECNOOK_PROJECT_TOKEN")
+	if strings.HasPrefix(o.cmd, "admin ") {
+		token = os.Getenv("EXECNOOK_OPERATOR_TOKEN")
+	}
+	client, err := sdk.NewClient(os.Getenv("EXECNOOK_API_URL"), o.project, token, nil)
 	if err != nil {
 		return report(diag, err)
 	}
 	switch o.cmd {
+	case "files upload", "operation get", "operation wait", "artifact get", "artifact download", "artifact export":
+		return o.files(ctx, client, out, diag)
+	case "admin status", "admin approve", "admin disable", "admin revoke":
+		return o.admin(ctx, client, out, diag)
 	case "sandbox list":
 		return o.list(ctx, client, out, diag)
 	case "exec", "execution get", "execution cancel", "execution wait":
@@ -79,7 +95,8 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	}
 	o.cmd = args[0]
 	args = args[1:]
-	if o.cmd == "sandbox" || o.cmd == "execution" {
+	switch o.cmd {
+	case "sandbox", "execution", "admin", "artifact", "files", "operation":
 		if len(args) == 0 {
 			return errors.New(usage)
 		}
@@ -89,7 +106,8 @@ func (o *options) parse(args []string, diag io.Writer) error {
 
 	switch o.cmd {
 	case "sandbox create", "sandbox list":
-	case "sandbox get", "sandbox wait", "sandbox renew", "sandbox delete", "execution get", "execution wait", "execution cancel", "exec":
+	case "files upload", "artifact export", "artifact download", "artifact get", "operation get", "operation wait", "admin status", "admin approve", "admin disable", "admin revoke",
+		"sandbox get", "sandbox wait", "sandbox renew", "sandbox delete", "execution get", "execution wait", "execution cancel", "exec":
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 			return errors.New(usage)
 		}
@@ -97,7 +115,13 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	default:
 		return errors.New(usage)
 	}
-	if o.cmd == "exec" {
+	switch o.cmd {
+	case "files upload", "artifact export", "artifact download":
+		if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+			return errors.New(usage)
+		}
+		o.path, args = args[0], args[1:]
+	case "exec":
 		sep := 0
 		for sep < len(args) && args[sep] != "--" {
 			sep++
@@ -111,13 +135,23 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	fs.SetOutput(diag)
 	fs.StringVar(&o.project, "project", os.Getenv("EXECNOOK_PROJECT"), "project ID")
 	fs.StringVar(&o.format, "output", "text", "text, json or id")
-	if o.cmd == "sandbox create" || o.cmd == "sandbox renew" || o.cmd == "exec" {
+	if o.cmd == "sandbox create" || o.cmd == "sandbox renew" || o.cmd == "exec" || o.cmd == "files upload" || o.cmd == "artifact export" {
 		fs.StringVar(&o.key, "key", "", "idempotency key")
 	}
 	if o.cmd == "sandbox create" || o.cmd == "sandbox renew" {
 		fs.DurationVar(&o.ttl, "ttl", 0, "sandbox lifetime")
 	}
 	switch o.cmd {
+	case "admin approve", "admin disable", "admin revoke":
+		fs.StringVar(&o.reason, "reason", "", "approval reason")
+	case "files upload", "artifact export":
+		fs.StringVar(&o.kind, "kind", "file", "file or archive")
+		fs.BoolVar(&o.wait, "wait", false, "wait for completion")
+		if o.cmd == "files upload" {
+			fs.StringVar(&o.target, "to", "", "destination path")
+		} else {
+			fs.StringVar(&o.download, "download", "", "save exported artifact")
+		}
 	case "sandbox create":
 		fs.StringVar(&o.template, "template", "", "template version ID")
 		fs.BoolVar(&o.wait, "wait", false, "wait for readiness")
@@ -134,6 +168,9 @@ func (o *options) parse(args []string, diag io.Writer) error {
 	}
 	if fs.NArg() != 0 || (o.format != "text" && o.format != "id" && o.format != "json") ||
 		o.cmd == "sandbox create" && strings.TrimSpace(o.template) == "" || o.cmd == "sandbox renew" && o.ttl == 0 || o.limit < 0 {
+		return errors.New(usage)
+	}
+	if o.cmd == "files upload" && strings.TrimSpace(o.target) == "" || provided(fs, "kind") && o.kind != "file" && o.kind != "archive" || o.cmd == "admin revoke" && strings.TrimSpace(o.reason) == "" || provided(fs, "download") && o.download == "" {
 		return errors.New(usage)
 	}
 	if fs.Lookup("key") != nil {

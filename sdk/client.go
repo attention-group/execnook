@@ -15,9 +15,10 @@ import (
 )
 
 type Client struct {
-	base  string
-	token string
-	http  *http.Client
+	base          string
+	root, project string
+	token         string
+	http          *http.Client
 }
 
 // NewClient binds requests to one project. A nil client uses a 30-second
@@ -35,7 +36,8 @@ func NewClient(baseURL, projectID, token string, client *http.Client) (*Client, 
 	}
 	scoped := *client
 	scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{base: strings.TrimRight(baseURL, "/") + "/v1/projects/" + url.PathEscape(projectID), token: token, http: &scoped}, nil
+	root := strings.TrimRight(baseURL, "/")
+	return &Client{root: root, project: projectID, base: root + "/v1/projects/" + url.PathEscape(projectID), token: token, http: &scoped}, nil
 }
 
 func validID(id string) bool {
@@ -55,6 +57,10 @@ func (e *APIError) Error() string {
 }
 
 func (c *Client) do(ctx context.Context, method, path, key string, input, output any) error {
+	return c.request(ctx, method, c.base+path, key, input, output)
+}
+
+func (c *Client) request(ctx context.Context, method, endpoint, key string, input, output any) error {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -63,7 +69,7 @@ func (c *Client) do(ctx context.Context, method, path, key string, input, output
 		}
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return err
 	}
