@@ -195,7 +195,7 @@ func TestDoctorHelpListsNodeDirectoryFlags(t *testing.T) {
 
 func TestUnknownCommandShowsUsage(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"worker"}, &stdout, &stderr); code != 2 {
+	if code := run([]string{"no-such-command"}, &stdout, &stderr); code != 2 {
 		t.Fatalf("unknown command exited with %d, want 2", code)
 	}
 	if !strings.Contains(stderr.String(), "api|doctor") {
