@@ -30,13 +30,12 @@ type CapacityFunc func() (WorkerCapacity, error)
 // Capacity calls f.
 func (f CapacityFunc) Capacity() (WorkerCapacity, error) { return f() }
 
-// HostCapacityOptions configures the default host probe. ProcRoot and SysRoot
-// exist so tests can supply fixture files; WorkspaceRoot is the XFS volume
-// mount point (or any directory on it). Reserve fields are pointers so an
-// explicit zero reserve is distinguishable from "use the default".
+// HostCapacityOptions configures the default host probe. ProcRoot exists so
+// tests can supply fixture files; WorkspaceRoot is the XFS volume mount point
+// (or any directory on it). Reserve fields are pointers so an explicit zero
+// reserve is distinguishable from "use the default".
 type HostCapacityOptions struct {
 	ProcRoot              string
-	SysRoot               string
 	WorkspaceRoot         string
 	CPUReserveMillicores  *int64
 	MemoryReserveBytes    *int64
@@ -52,7 +51,6 @@ type HostCapacityOptions struct {
 // twice would make the node look smaller than it is.
 type HostCapacity struct {
 	procRoot              string
-	sysRoot               string
 	workspaceRoot         string
 	cpuReserveMillicores  int64
 	memoryReserveBytes    int64
@@ -73,10 +71,6 @@ func NewHostCapacity(opts HostCapacityOptions) (*HostCapacity, error) {
 	procRoot := opts.ProcRoot
 	if procRoot == "" {
 		procRoot = "/proc"
-	}
-	sysRoot := opts.SysRoot
-	if sysRoot == "" {
-		sysRoot = "/sys"
 	}
 	if opts.WorkspaceRoot == "" || !filepath.IsAbs(opts.WorkspaceRoot) {
 		return nil, fmt.Errorf("%w: workspace root %q must be an absolute path", ErrInvalidInput, opts.WorkspaceRoot)
@@ -119,7 +113,6 @@ func NewHostCapacity(opts HostCapacityOptions) (*HostCapacity, error) {
 	}
 	return &HostCapacity{
 		procRoot:              filepath.Clean(procRoot),
-		sysRoot:               filepath.Clean(sysRoot),
 		workspaceRoot:         filepath.Clean(opts.WorkspaceRoot),
 		cpuReserveMillicores:  cpuReserve,
 		memoryReserveBytes:    memReserve,
@@ -141,7 +134,7 @@ func (h *HostCapacity) Capacity() (WorkerCapacity, error) {
 	if err != nil {
 		return WorkerCapacity{}, err
 	}
-	pids, err := readPIDMax(h.sysRoot)
+	pids, err := readPIDMax(h.procRoot)
 	if err != nil {
 		return WorkerCapacity{}, err
 	}
@@ -219,8 +212,11 @@ func readMemTotal(procRoot string) (int64, error) {
 	return 0, fmt.Errorf("%w: meminfo has no MemTotal line", ErrCapacityUnavailable)
 }
 
-func readPIDMax(sysRoot string) (int64, error) {
-	raw, err := os.ReadFile(filepath.Join(sysRoot, "kernel", "pid_max"))
+func readPIDMax(procRoot string) (int64, error) {
+	// The kernel exposes pid_max under procfs (/proc/sys/kernel/pid_max), not
+	// sysfs; reading it from /sys made every real node fail its capacity probe
+	// and report itself unhealthy with zero capacity.
+	raw, err := os.ReadFile(filepath.Join(procRoot, "sys", "kernel", "pid_max"))
 	if err != nil {
 		return 0, fmt.Errorf("%w: cannot read pid_max: %v", ErrCapacityUnavailable, err)
 	}

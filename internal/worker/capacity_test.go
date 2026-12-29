@@ -8,14 +8,10 @@ import (
 	"testing"
 )
 
-func writeHostFixtures(t *testing.T, processors int, memTotalKiB string, pidMax string) (procRoot, sysRoot string) {
+func writeHostFixtures(t *testing.T, processors int, memTotalKiB string, pidMax string) (procRoot string) {
 	t.Helper()
 	procRoot = filepath.Join(t.TempDir(), "proc")
-	sysRoot = filepath.Join(t.TempDir(), "sys")
-	if err := os.MkdirAll(filepath.Join(sysRoot, "kernel"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(procRoot, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(procRoot, "sys", "kernel"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var cpu strings.Builder
@@ -31,20 +27,19 @@ func writeHostFixtures(t *testing.T, processors int, memTotalKiB string, pidMax 
 	if err := os.WriteFile(filepath.Join(procRoot, "meminfo"), []byte(mem), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sysRoot, "kernel", "pid_max"), []byte(pidMax+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(procRoot, "sys", "kernel", "pid_max"), []byte(pidMax+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return procRoot, sysRoot
+	return procRoot
 }
 
 func int64Ptr(v int64) *int64 { return &v }
 
 func TestHostCapacityAppliesReservesToTotals(t *testing.T) {
-	procRoot, sysRoot := writeHostFixtures(t, 8, "16777216", "4096") // 16 GiB, 8 CPUs
+	procRoot := writeHostFixtures(t, 8, "16777216", "4096") // 16 GiB, 8 CPUs
 	workspace := t.TempDir()
 	capacity, err := NewHostCapacity(HostCapacityOptions{
 		ProcRoot:              procRoot,
-		SysRoot:               sysRoot,
 		WorkspaceRoot:         workspace,
 		CPUReserveMillicores:  int64Ptr(1500),
 		MemoryReserveBytes:    int64Ptr(4 << 30),
@@ -71,10 +66,9 @@ func TestHostCapacityAppliesReservesToTotals(t *testing.T) {
 }
 
 func TestHostCapacityDefaultsAndZeroClamp(t *testing.T) {
-	procRoot, sysRoot := writeHostFixtures(t, 2, "524288", "512") // 512 MiB, 2 CPUs
+	procRoot := writeHostFixtures(t, 2, "524288", "512") // 512 MiB, 2 CPUs
 	capacity, err := NewHostCapacity(HostCapacityOptions{
 		ProcRoot:              procRoot,
-		SysRoot:               sysRoot,
 		WorkspaceRoot:         t.TempDir(),
 		WorkspaceReserveBytes: int64Ptr(0),
 		StatFS:                func(string) (int64, error) { return 1 << 40, nil },
@@ -98,12 +92,12 @@ func TestHostCapacityDefaultsAndZeroClamp(t *testing.T) {
 
 func TestHostCapacityReportsUnreadableHost(t *testing.T) {
 	workspace := t.TempDir()
-	newProvider := func(t *testing.T, procRoot, sysRoot string, statFS func(string) (int64, error)) *HostCapacity {
+	newProvider := func(t *testing.T, procRoot string, statFS func(string) (int64, error)) *HostCapacity {
 		t.Helper()
 		if statFS == nil {
 			statFS = func(string) (int64, error) { return 10 << 30, nil }
 		}
-		provider, err := NewHostCapacity(HostCapacityOptions{ProcRoot: procRoot, SysRoot: sysRoot, WorkspaceRoot: workspace, StatFS: statFS})
+		provider, err := NewHostCapacity(HostCapacityOptions{ProcRoot: procRoot, WorkspaceRoot: workspace, StatFS: statFS})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,42 +105,42 @@ func TestHostCapacityReportsUnreadableHost(t *testing.T) {
 	}
 
 	t.Run("missing meminfo", func(t *testing.T) {
-		procRoot, sysRoot := writeHostFixtures(t, 4, "1048576", "4096")
+		procRoot := writeHostFixtures(t, 4, "1048576", "4096")
 		if err := os.Remove(filepath.Join(procRoot, "meminfo")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := newProvider(t, procRoot, sysRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
+		if _, err := newProvider(t, procRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
 			t.Fatalf("got %v, want ErrCapacityUnavailable", err)
 		}
 	})
 	t.Run("meminfo without MemTotal", func(t *testing.T) {
-		procRoot, sysRoot := writeHostFixtures(t, 4, "1048576", "4096")
+		procRoot := writeHostFixtures(t, 4, "1048576", "4096")
 		if err := os.WriteFile(filepath.Join(procRoot, "meminfo"), []byte("MemFree: 10 kB\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := newProvider(t, procRoot, sysRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
+		if _, err := newProvider(t, procRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
 			t.Fatalf("got %v, want ErrCapacityUnavailable", err)
 		}
 	})
 	t.Run("bad pid max", func(t *testing.T) {
-		procRoot, sysRoot := writeHostFixtures(t, 4, "1048576", "not-a-number")
-		if _, err := newProvider(t, procRoot, sysRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
+		procRoot := writeHostFixtures(t, 4, "1048576", "not-a-number")
+		if _, err := newProvider(t, procRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
 			t.Fatalf("got %v, want ErrCapacityUnavailable", err)
 		}
 	})
 	t.Run("empty cpuinfo", func(t *testing.T) {
-		procRoot, sysRoot := writeHostFixtures(t, 4, "1048576", "4096")
+		procRoot := writeHostFixtures(t, 4, "1048576", "4096")
 		if err := os.WriteFile(filepath.Join(procRoot, "cpuinfo"), []byte("model name: nothing\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := newProvider(t, procRoot, sysRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
+		if _, err := newProvider(t, procRoot, nil).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
 			t.Fatalf("got %v, want ErrCapacityUnavailable", err)
 		}
 	})
 	t.Run("workspace statfs error", func(t *testing.T) {
-		procRoot, sysRoot := writeHostFixtures(t, 4, "1048576", "4096")
+		procRoot := writeHostFixtures(t, 4, "1048576", "4096")
 		statFS := func(string) (int64, error) { return 0, errors.New("input/output error") }
-		if _, err := newProvider(t, procRoot, sysRoot, statFS).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
+		if _, err := newProvider(t, procRoot, statFS).Capacity(); !errors.Is(err, ErrCapacityUnavailable) {
 			t.Fatalf("got %v, want ErrCapacityUnavailable", err)
 		}
 	})
@@ -173,10 +167,9 @@ func TestNewHostCapacityValidation(t *testing.T) {
 
 func TestHostCapacityMeasuresRealFilesystem(t *testing.T) {
 	// Exercises the default statfs path on the host running the tests.
-	procRoot, sysRoot := writeHostFixtures(t, 4, "8388608", "4096")
+	procRoot := writeHostFixtures(t, 4, "8388608", "4096")
 	capacity, err := NewHostCapacity(HostCapacityOptions{
 		ProcRoot:              procRoot,
-		SysRoot:               sysRoot,
 		WorkspaceRoot:         t.TempDir(),
 		WorkspaceReserveBytes: int64Ptr(0),
 	})
