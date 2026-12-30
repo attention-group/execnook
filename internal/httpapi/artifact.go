@@ -68,21 +68,14 @@ func mountArtifacts(mux *http.ServeMux, s artifactService) {
 			return
 		}
 		ctx, cancel := context.WithDeadline(r.Context(), metadata.ExpiresAt)
-		defer cancel()
 		bearer, _ := bearerCredential(r)
 		id := requestID()
 		w.Header().Set("X-Request-ID", id)
-		nextCheck := time.Now().Add(30 * time.Second)
-		dst.authorize = func() error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if time.Now().Before(nextCheck) {
-				return nil
-			}
-			nextCheck = time.Now().Add(30 * time.Second)
-			return s.AuthorizeArtifacts(ctx, r.PathValue("projectID"), bearer)
-		}
+		stop := watchArtifactAccess(ctx, cancel, w, func(check context.Context) error {
+			return s.AuthorizeArtifacts(check, r.PathValue("projectID"), bearer)
+		})
+		defer stop()
+		dst.authorize = ctx.Err
 		err = s.DownloadArtifact(ctx, r.PathValue("projectID"), bearer, id, metadata, &dst)
 		if err == nil && dst.remaining == 0 {
 			err = dst.authorize()
@@ -103,6 +96,36 @@ func mountArtifacts(mux *http.ServeMux, s artifactService) {
 			_, _ = w.Write([]byte{dst.last})
 		}
 	}))
+}
+
+// Recheck independently of Write: the source can be idle or the client
+// can stop reading. Reserve five seconds of the 30-second window for the query.
+func watchArtifactAccess(ctx context.Context, cancel context.CancelFunc, w http.ResponseWriter, authorize func(context.Context) error) func() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				check, finish := context.WithTimeout(ctx, 5*time.Second)
+				err := authorize(check)
+				finish()
+				if err != nil {
+					cancel()
+					_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done // Release the response writer before the handler returns.
+	}
 }
 
 // Hold back the last byte until verification succeeds. A client reading the

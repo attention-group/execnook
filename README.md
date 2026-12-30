@@ -177,7 +177,7 @@ trap './sandboxctl sandbox delete "$SID" >&2' EXIT
 ./sandboxctl artifact download "$ARTIFACT_ID" ./copy.txt
 ```
 
-上传与导出需要 `files` 权限，目录使用 `--kind archive` 和未压缩的 tar 包。复用 `--key` 重试相同请求。省略 `--wait` 时用 `operation get ID` 查看进度或 `operation wait ID --output json` 等待结果并读取导出的 `artifact_id`。导出带 `--download` 会自动等待。读取产物需要 `artifacts:read` 权限。下载只创建新文件并校验大小和 SHA-256，失败后请丢弃目标文件。
+上传与导出需要 `files` 权限，目录使用 `--kind archive` 和未压缩的 tar 包。复用 `--key` 重试相同请求。省略 `--wait` 时用 `operation get ID` 查看进度或 `operation wait ID --output json` 等待结果并读取导出的 `artifact_id`。导出带 `--download` 会自动等待。读取产物需要 `artifacts:read` 权限。下载期间，控制面每 25 秒复查项目权限，每次查询限时 5 秒。凭据吊销、权限不足或复查失败会中断传输，即使对象源暂停发送也会复查。下载只创建新文件并校验大小和 SHA-256，失败后请丢弃目标文件。
 
 ### 模板审核
 
@@ -391,6 +391,8 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 数据库已初始化时，可以在设置 `EXECNOOK_TEST_POSTGRES_DSN` 后，用 `go test -count=1 -run TestSandboxAPIWithPostgres ./cmd/sandboxd` 验证沙盒 API 和 PostgreSQL 的集成。测试使用临时项目和模拟节点回执。
 
 在单独迁移的空测试库上设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -v -run '^TestQuotaLifecycleUnderLoadWithPostgres$' ./cmd/sandboxd`。测试通过 SDK 向本机 HTTP 服务每轮并发发出 24 个请求，核对幂等重放、额度耗尽、取消与过期竞态、回收回执重放及容量复用。用例直接调整临时库中的到期时间，调用全库过期扫描，并模拟节点回执。
+
+设置同一测试库环境变量，运行 `go test -count=1 -v -run '^TestRevocationWithPostgres$' ./cmd/sandboxd`。测试通过本地 HTTP 服务和 PostgreSQL 验证跨项目访问拒绝、读取权限、吊销后的新请求与进行中的下载、中断审计和新令牌重试。对象源由本机 HTTP 测试服务模拟，首次下载在首块后暂停，用例需等待一次权限复查。
 
 在已迁移的临时库上设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -run TestUploadAPIWithPostgres ./cmd/sandboxd` 验证上传申请、项目隔离、幂等、并发额度和过期释放。
 
