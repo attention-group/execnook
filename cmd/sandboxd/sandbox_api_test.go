@@ -17,18 +17,26 @@ import (
 	"github.com/attention-group/execnook/internal/postgres"
 )
 
-func TestSandboxAPIWithPostgres(t *testing.T) {
+type sandboxFixture struct {
+	ctx                                     context.Context
+	db                                      *sql.DB
+	project, other, token, otherToken, node string
+	exec                                    func(string, ...any)
+}
+
+func newSandboxFixture(t *testing.T, timeout time.Duration) sandboxFixture {
+	t.Helper()
 	dsn := os.Getenv("EXECNOOK_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("set EXECNOOK_TEST_POSTGRES_DSN to a disposable migrated PostgreSQL database")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	t.Cleanup(cancel)
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	project := "sandbox-api-" + time.Now().Format("150405.000000000")
 	other := project + "-other"
 	exec := func(query string, args ...any) {
@@ -56,6 +64,13 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	exec(`INSERT INTO worker_nodes (id, disk_id, accepting, lease_until, cpu_millicores, memory_bytes, workspace_bytes, pids_limit)
 		VALUES ($1, 'test-disk', true, clock_timestamp()+interval '1 hour', 1000, 2147483648, 2147483648, 256)`, node)
 
+	return sandboxFixture{ctx, db, project, other, token, otherToken, node, exec}
+}
+
+func TestSandboxAPIWithPostgres(t *testing.T) {
+	f := newSandboxFixture(t, 15*time.Second)
+	ctx, db, exec := f.ctx, f.db, f.exec
+	project, other, token, otherToken, node := f.project, f.other, f.token, f.otherToken, f.node
 	handler := httpapi.NewSandboxHandler(sandboxDBService{db: db})
 	call := func(method, path, key, bearer, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -170,7 +185,7 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	var kind, cwd, ci string
 	var timeout, sequence, usedQueue int
 	var deadline time.Time
-	err = db.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 		SELECT o.kind, o.sequence, e.input->>'cwd', e.input->'env'->>'CI', e.timeout_seconds, e.deadline, q.used
 		FROM execution_requests e JOIN sandbox_operations o USING (project_id,id)
 		JOIN project_quota_limits q ON q.project_id=e.project_id AND q.resource='queued_operations'

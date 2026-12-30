@@ -390,6 +390,8 @@ EXECNOOK_TEST_POSTGRES_DSN='host=/var/run/postgresql dbname=execnook_test' go te
 
 数据库已初始化时，可以在设置 `EXECNOOK_TEST_POSTGRES_DSN` 后，用 `go test -count=1 -run TestSandboxAPIWithPostgres ./cmd/sandboxd` 验证沙盒 API 和 PostgreSQL 的集成。测试使用临时项目和模拟节点回执。
 
+在单独迁移的空测试库上设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -v -run '^TestQuotaLifecycleUnderLoadWithPostgres$' ./cmd/sandboxd`。测试通过 SDK 向本机 HTTP 服务每轮并发发出 24 个请求，核对幂等重放、额度耗尽、取消与过期竞态、回收回执重放及容量复用。用例直接调整临时库中的到期时间，调用全库过期扫描，并模拟节点回执。
+
 在已迁移的临时库上设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -run TestUploadAPIWithPostgres ./cmd/sandboxd` 验证上传申请、项目隔离、幂等、并发额度和过期释放。
 
 用迁移完毕的独立临时库设置 `EXECNOOK_TEST_POSTGRES_DSN`，运行 `go test -count=1 -run TestProjectAuditAPIWithPostgres ./cmd/sandboxd`，验证跨项目拒绝、令牌吊销、同时间分页、窗口收窄及敏感字段排除。用 `go test -count=1 -run TestAuditExport ./cmd/sandboxctl` 验证逐页导出。
