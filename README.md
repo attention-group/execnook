@@ -368,6 +368,41 @@ psql -X -d execnook -f migrations/0022_audit_visibility.sql
 
 迁移在事务中创建项目、模板版本和沙盒表，以及项目成员、服务令牌、沙盒操作、领取记录、项目限额及用量预留，并记录已应用的版本，可对同一数据库重复执行。启用沙盒 API 前，请完成全部迁移。
 
+### 从 0021 升级及应用回退
+
+先排水，暂停写入、任务领取、租约更新和对象回收。记录项目、操作、尝试、配额及对象清单，保存同一停写时点的 PostgreSQL 备份与对象快照。保留旧二进制和配套配置。以下脚本面向默认的 `public` 模式，使用独立的 `psql` 连接运行，连接参数沿用上文。
+
+```sh
+psql -X -d execnook -f ops/postgres/upgrade_0022.sql
+psql -X -qAt -d execnook -f ops/postgres/check_restore.sql
+```
+
+升级入口只接受连续的 0001–0021 或 0001–0022。它使用迁移共用锁，锁忙即退出，等待表锁最多 5 秒。0022 在一个事务内添加审计窗口、两个索引和版本记录。中途失败先确认仍为 0021，处理失败原因再重试。已提交后若结构核对失败，保持停写，检查实际列、索引和版本记录。大表建索引期间需要预留停写时间。
+
+兼容窗口限定在 0021 应用与 0022 结构之间。0022 为旧项目和仍按旧字段写入的新项目提供 30 天默认值。新版 API 的 `/readyz` 要求版本 0001–0022 齐全且没有额外版本，并检查审计窗口列。升级后先验证就绪、权限和项目用量，再启用审计查询。若需退回 0021 应用，先停写、关闭审计查询与导出入口并确认客户端可以停用这些功能，保留 0022 结构、版本记录和自定义窗口，切回已验证的旧程序后重验读写。引入下一次结构变更或业务依赖新接口时，须重新验证兼容性。恢复旧快照会丢失快照后的写入，必须单独对账。
+
+### 恢复后只读核对
+
+将备份恢复到隔离的空库。保持 API、Worker、调度及回收进程停止。对 0022 的源库和恢复库各运行一次上面的 `check_restore.sql`，保留输出与退出码。脚本用同一个只读快照报告关键表行数，检查迁移版本、审计列和索引、节点会话、领取记录、执行结果、限额与预留、导入和产物引用。出现阻塞时输出问题类型、项目和资源 ID，并返回非零退出码。对照源端清单核对每个项目的记录及权限，另行验证同批对象快照的键、大小及 SHA-256。相同行数只能用于初筛。
+
+例如以下查询按项目和操作定位执行结果未知的记录及最后一次领取。结合节点记录核实身份、尝试号和执行结果，保留未知状态，禁止自动重跑。核对旧节点已隔离、租约与工作区一致、对象账实相符且所有阻塞都已处理后，重新检查，再依次开放控制面、节点接单与对象回收。
+
+```sql
+SELECT o.project_id, o.id, o.attempt_version, a.worker_id, a.lease_expires_at,
+       o.result, e.terminal_status, e.reason
+FROM sandbox_operations o JOIN execution_requests e USING (project_id,id)
+LEFT JOIN operation_attempts a
+  ON (a.project_id,a.operation_id,a.version)=(o.project_id,o.id,o.attempt_version)
+WHERE e.reason='result_unknown' OR (e.terminal_status IS NULL AND
+      (o.result IS NOT NULL OR o.attempt_version>0 OR e.started_at IS NOT NULL));
+```
+
+在专用临时 PostgreSQL 集群上，可用下列命令演练 0021 升级、事务失败回退、重复执行、逻辑备份恢复与异常对账。使用 libpq 的 `PGHOST`、`PGPORT`、`PGUSER` 和本机认证设置，账号需要建库权限。`createdb`、`psql`、`pg_dump`、`pg_restore` 需在 PATH 中。每次演练创建两个随机命名的临时数据库，保留以供核查。测试验证数据库中的对象引用，实际对象内容需另行核验。
+
+```sh
+EXECNOOK_TEST_MIGRATION_DRILL=1 go test -count=1 -v -timeout 3m ./tests/integration/migration
+```
+
 ## 运行测试
 
 设置 `EXECNOOK_TEST_POSTGRES_DSN` 指向已完成迁移的临时库，运行 `go test -count=1 -run TestOIDC ./cmd/sandboxd`，验证签名、签发方、受众、时效、项目映射、权限和下载审计。运行 `go test -count=1 -run TestTelemetry ./internal/worker` 验证 Worker 阶段耗时、节点故障、清理积压和指标序列上限。

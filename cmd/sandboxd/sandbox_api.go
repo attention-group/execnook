@@ -31,7 +31,10 @@ func (s sandboxDBService) Ready(ctx context.Context) error {
 			to_regclass('sandbox_renew_keys') IS NOT NULL AND to_regclass('worker_nodes') IS NOT NULL AND
 			to_regclass('worker_credentials') IS NOT NULL AND to_regclass('worker_instances') IS NOT NULL AND
 			to_regclass('execution_requests') IS NOT NULL AND to_regclass('uploads') IS NOT NULL AND
-			(SELECT count(*) FROM execnook_schema_migrations WHERE version IN (14,15,16,17,18,19,20,21,22))=9
+			EXISTS (SELECT FROM pg_attribute WHERE attrelid='projects'::regclass
+				AND attname='audit_window_days' AND NOT attisdropped
+				AND atttypid='integer'::regtype AND attnotnull AND atthasdef) AND
+			(SELECT count(*)=22 AND min(version)=1 AND max(version)=22 FROM execnook_schema_migrations)
 	`).Scan(&ready)
 	if err == nil && !ready {
 		return httpapi.ErrServiceUnavailable

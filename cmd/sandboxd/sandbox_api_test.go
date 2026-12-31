@@ -24,7 +24,7 @@ type sandboxFixture struct {
 	exec                                    func(string, ...any)
 }
 
-func newSandboxFixture(t *testing.T, timeout time.Duration) sandboxFixture {
+func sandboxTestDB(t *testing.T, timeout time.Duration) (context.Context, *sql.DB) {
 	t.Helper()
 	dsn := os.Getenv("EXECNOOK_TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -37,6 +37,12 @@ func newSandboxFixture(t *testing.T, timeout time.Duration) sandboxFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	return ctx, db
+}
+
+func newSandboxFixture(t *testing.T, timeout time.Duration) sandboxFixture {
+	t.Helper()
+	ctx, db := sandboxTestDB(t, timeout)
 	project := "sandbox-api-" + time.Now().Format("150405.000000000")
 	other := project + "-other"
 	exec := func(query string, args ...any) {
@@ -65,6 +71,46 @@ func newSandboxFixture(t *testing.T, timeout time.Duration) sandboxFixture {
 		VALUES ($1, 'test-disk', true, clock_timestamp()+interval '1 hour', 1000, 2147483648, 2147483648, 256)`, node)
 
 	return sandboxFixture{ctx, db, project, other, token, otherToken, node, exec}
+}
+
+func TestMigrationReadinessWithPostgres(t *testing.T) {
+	ctx, db := sandboxTestDB(t, 15*time.Second)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Shadow only the ledger on a dedicated connection.
+	db.SetMaxOpenConns(1)
+	svc := sandboxDBService{db: db}
+	if err := svc.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec("CREATE TEMP TABLE execnook_schema_migrations (version integer PRIMARY KEY)")
+	exec("INSERT INTO execnook_schema_migrations SELECT generate_series(1,21)")
+	checkBlocked := func() {
+		t.Helper()
+		if err := svc.Ready(ctx); !errors.Is(err, httpapi.ErrServiceUnavailable) {
+			t.Fatalf("unexpected readiness: %v", err)
+		}
+	}
+	checkBlocked()
+	exec("INSERT INTO execnook_schema_migrations VALUES (22)")
+	if err := svc.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE execnook_schema_migrations SET version=23 WHERE version=2")
+	checkBlocked()
+	exec("UPDATE execnook_schema_migrations SET version=2 WHERE version=23")
+	exec("CREATE TEMP TABLE projects (id text PRIMARY KEY)")
+	checkBlocked()
+	exec("ALTER TABLE projects ADD COLUMN audit_window_days integer NOT NULL DEFAULT 30")
+	if err := svc.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec("INSERT INTO execnook_schema_migrations VALUES (23)")
+	checkBlocked()
 }
 
 func TestSandboxAPIWithPostgres(t *testing.T) {
