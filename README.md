@@ -164,9 +164,17 @@ trap './sandboxctl sandbox delete "$SID" >&2' EXIT
 ./sandboxctl exec "$SID" --timeout 2m --wait --output json -- go version
 ```
 
-在有源码的沙盒中使用 `--cwd src`。省略 `--wait` 时创建和执行只等待提交结果，保存 `--output id` 输出后，用 `sandbox wait ID` 等待就绪或 `execution wait ID` 取得退出码。等待时 ID 写入标准错误。中断本地等待后仍可续查。用 `execution get ID` 查看状态，`execution cancel ID` 请求取消，`sandbox delete ID` 发起清理。创建、续期和执行默认生成幂等键，跨调用重试同一请求时显式复用 `--key`。
+在有源码的沙盒中使用 `--cwd src`。省略 `--wait` 时创建和执行只等待提交结果，保存 `--output id` 输出后，用 `sandbox wait ID` 等待就绪或 `execution wait ID` 取得退出码。文本与 ID 格式等待期间将 ID 写入标准错误。中断本地等待后仍可续查。用 `execution get ID` 查看状态，`execution cancel ID` 请求取消，`sandbox delete ID` 发起清理。创建、续期和执行默认生成幂等键，跨调用重试同一请求时显式复用 `--key`。
 
 在子命令和所需 ID 后指定 `--project` 覆盖项目，`--output json` 将单个响应写到标准输出。用 `sandbox list --limit 10 --output json` 查询一页，将 `next_cursor` 传给下一次的 `--cursor`。默认显示 ID 与状态。请求成功返回 0，等待创建要求状态为 `ready`。等待执行成功返回 0，用户程序失败透传退出码，超时返回 124，取消返回 130，平台或参数错误返回 125。用户退出码与保留值重合时以 JSON 的 `status`、`reason` 和 `exit_code` 区分。运行 `go test -count=1 ./cmd/sandboxctl` 验证。
+
+### 脚本错误处理和发布前核验
+
+使用 `--output json` 时，成功结果写入标准输出，等待期间省略文本进度。HTTP API 拒绝请求且返回完整错误时，标准错误输出一个 JSON 对象，字段为 `code`、`request_id`、`message`，退出码为 125。本地参数错误和连接故障仍可能输出文本。远端程序的非零退出码与 HTTP 错误分开处理，执行终态仍写入标准输出。
+
+例如，已授权的沙盒过期时，`sandboxctl sandbox wait ID --output json` 报告 `resource_expired`。Go 调用者通过 `errors.As` 提取 `*sdk.APIError`，可同时读取 HTTP 410、业务码和请求 ID。服务端返回非空 `request_id` 时以响应体为准，否则 SDK 尝试使用 `X-Request-ID`。模板审批缺少与镜像匹配的准入记录时，`admin approve` 返回的 API 错误为 HTTP 422 和 `invalid_request`。
+
+在仓库根目录运行 `go test -count=1 -run '^TestRelease' -v ./cmd/sandboxctl`。测试直接读取 [OpenAPI](api/openapi.yaml)，通过实际命令解析、项目 SDK 和 HTTP 路由核对命令覆盖的操作、响应状态、必填字段、枚举、幂等键与错误码；另行重放公开的错误示例。用 `go test -count=1 ./sdk ./cmd/sandboxctl ./internal/httpapi` 复查授权、等待和退出码。命令覆盖范围包括沙盒、执行、文件、产物、审计和模板审核。控制面中未通过 CLI 暴露的接口需另行验证。
 
 ### 工作区文件与产物
 

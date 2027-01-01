@@ -63,7 +63,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 			fmt.Fprintln(out, usage)
 			return 0
 		}
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	token := os.Getenv("EXECNOOK_PROJECT_TOKEN")
 	if strings.HasPrefix(o.cmd, "admin ") {
@@ -71,7 +71,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 	}
 	client, err := sdk.NewClient(os.Getenv("EXECNOOK_API_URL"), o.project, token, nil)
 	if err != nil {
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	switch o.cmd {
 	case "files upload", "operation get", "operation wait", "artifact get", "artifact download", "artifact export":
@@ -208,7 +208,7 @@ func provided(fs *flag.FlagSet, name string) bool {
 func (o options) list(ctx context.Context, client *sdk.Client, out, diag io.Writer) int {
 	page, err := client.ListSandboxes(ctx, o.cursor, o.limit)
 	if err != nil {
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	if o.format == "json" {
 		return printResult(out, o.format, page, "", "")
@@ -240,11 +240,13 @@ func (o options) sandbox(ctx context.Context, client *sdk.Client, out, diag io.W
 		if o.cmd == "sandbox create" {
 			o.id = box.ID
 		}
-		fmt.Fprintln(diag, "waiting for sandbox", o.id)
+		if o.format != "json" {
+			fmt.Fprintln(diag, "waiting for sandbox", o.id)
+		}
 		box, err = client.WaitSandbox(ctx, o.id)
 	}
 	if err != nil {
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	if code := printResult(out, o.format, box, box.ID, box.Status); code != 0 {
 		return code
@@ -272,11 +274,13 @@ func (o options) execute(ctx context.Context, client *sdk.Client, out, diag io.W
 		if o.cmd == "exec" {
 			o.id = job.ID
 		}
-		fmt.Fprintln(diag, "waiting for execution", o.id)
+		if o.format != "json" {
+			fmt.Fprintln(diag, "waiting for execution", o.id)
+		}
 		job, err = client.WaitExecution(ctx, o.id)
 	}
 	if err != nil {
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	if code := printResult(out, o.format, job, job.ID, job.Status); code != 0 {
 		return code
@@ -303,7 +307,14 @@ func exitCode(job sdk.Execution) int {
 	return platformError
 }
 
-func report(diag io.Writer, err error) int {
+func (o options) report(diag io.Writer, err error) int {
+	var problem *sdk.APIError
+	if o.format == "json" && errors.As(err, &problem) && problem.Code != "" && problem.RequestID != "" && problem.Message != "" {
+		if encodeErr := json.NewEncoder(diag).Encode(problem); encodeErr != nil {
+			fmt.Fprintln(diag, encodeErr)
+		}
+		return platformError
+	}
 	fmt.Fprintln(diag, err)
 	if errors.Is(err, context.Canceled) {
 		return canceledExit

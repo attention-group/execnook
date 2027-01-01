@@ -98,9 +98,12 @@ func (c *Client) send(req *http.Request, accept string) (*http.Response, error) 
 		return resp, nil
 	}
 	defer resp.Body.Close()
-	problem := &APIError{StatusCode: resp.StatusCode, RequestID: resp.Header.Get("X-Request-ID")}
+	problem := &APIError{StatusCode: resp.StatusCode}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(problem); err != nil || problem.Message == "" {
 		problem.Message = http.StatusText(resp.StatusCode)
+	}
+	if problem.RequestID == "" {
+		problem.RequestID = resp.Header.Get("X-Request-ID")
 	}
 	return nil, problem
 }

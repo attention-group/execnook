@@ -20,17 +20,17 @@ func (o options) admin(ctx context.Context, c *sdk.Client, out, diag io.Writer) 
 	}
 	data, err := c.TemplateApproval(ctx, o.id, action, o.reason)
 	if err != nil {
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	var version template.Version
 	if action == "" {
 		var a template.Approval
 		if err := json.Unmarshal(data, &a); err != nil {
-			return report(diag, err)
+			return o.report(diag, err)
 		}
 		version = a.Version
 	} else if err := json.Unmarshal(data, &version); err != nil {
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	return printResult(out, o.format, data, version.ID, version.State)
 }
@@ -57,18 +57,18 @@ func (o options) files(ctx context.Context, c *sdk.Client, out, diag io.Writer) 
 	case "artifact get":
 		a, err := c.GetArtifact(ctx, o.id)
 		if err != nil {
-			return report(diag, err)
+			return o.report(diag, err)
 		}
 		return printResult(out, o.format, a, a.ID, a.SHA256)
 	case "artifact download":
 		if err := download(ctx, c, o.id, o.path); err != nil {
-			return report(diag, err)
+			return o.report(diag, err)
 		}
 		return printResult(out, o.format, map[string]string{"id": o.id, "path": o.path}, o.id, o.path)
 	case "files upload":
 		src, errOpen := os.Open(o.path)
 		if errOpen != nil {
-			return report(diag, errOpen)
+			return o.report(diag, errOpen)
 		}
 		defer src.Close()
 		op, err = c.Upload(ctx, o.id, o.key, sdk.WorkspacePath{Path: o.target, Kind: o.kind}, src)
@@ -81,15 +81,17 @@ func (o options) files(ctx context.Context, c *sdk.Client, out, diag io.Writer) 
 		o.wait = true
 	}
 	if err == nil && (o.wait || o.download != "") {
-		fmt.Fprintln(diag, "waiting for operation", op.ID)
+		if o.format != "json" {
+			fmt.Fprintln(diag, "waiting for operation", op.ID)
+		}
 		op, err = c.WaitOperation(ctx, op.ID)
 	}
 	if err != nil {
-		return report(diag, err)
+		return o.report(diag, err)
 	}
 	if o.download != "" && op.Status == "succeeded" {
 		if err := download(ctx, c, op.ArtifactID, o.download); err != nil {
-			return report(diag, err)
+			return o.report(diag, err)
 		}
 	}
 	status := op.Status

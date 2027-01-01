@@ -181,3 +181,24 @@ func TestAPIErrorAndProjectScope(t *testing.T) {
 		}
 	}
 }
+
+// A gateway can supply the correlation ID only in the header. A body
+// carrying a nonempty request_id remains authoritative.
+func TestRequestIDFallback(t *testing.T) {
+	for _, tc := range []struct{ body, expected string }{
+		{`{"code":"service_unavailable","message":"busy","request_id":""}`, "header-id"},
+		{`{"code":"service_unavailable","message":"busy","request_id":"api-id"}`, "api-id"},
+		{"temporarily unavailable", "header-id"},
+	} {
+		c := newClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Request-ID", "header-id")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(tc.body))
+		}))
+		_, err := c.GetSandbox(t.Context(), "box")
+		var problem *sdk.APIError
+		if !errors.As(err, &problem) || problem.StatusCode != 503 || problem.RequestID != tc.expected || problem.Message == "" {
+			t.Fatalf("got %v for %q", err, tc.body)
+		}
+	}
+}

@@ -1052,7 +1052,7 @@ paths:
         '409': {$ref: '#/components/responses/Error409'}
         '413': {$ref: '#/components/responses/Error413'}
         '415': {$ref: '#/components/responses/Error415'}
-        '422': {$ref: '#/components/responses/Error422'}
+        '422': {$ref: '#/components/responses/TemplateAdmissionRequired'}
         '500': {$ref: '#/components/responses/Error500'}
         '503': {$ref: '#/components/responses/Error503'}
   /v1/admin/projects/{projectID}/quota:
@@ -2376,6 +2376,22 @@ components:
                 code: unsupported_media_type
                 request_id: req_123
                 message: The request media type is unsupported.
+    TemplateAdmissionRequired:
+      description: Approval requires a verified image admission matching this template version.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [invalid_request]}
+          examples:
+            invalid_request:
+              value:
+                code: invalid_request
+                request_id: req_123
+                message: The template has no verified image admission.
     Error422:
       description: The workspace input violates file or path rules. The payload does not match its declared
         length or SHA-256 digest.
