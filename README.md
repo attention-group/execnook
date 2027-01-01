@@ -215,6 +215,27 @@ func run(ctx context.Context, baseURL, project, token, sandboxID, key string) (s
 2. 用 `client.WaitOperation(ctx, op.ID)` 等待导入，确认 `Status == "succeeded"` 后再使用文件。用 `client.Export(ctx, sandboxID, exportKey, source)` 提交导出，使用独立的幂等键。可按操作 ID 调用 `GetOperation` 或继续等待。
 3. 导出成功后调用 `client.Download(ctx, op.ArtifactID, dst)`。SDK 查询产物元数据，向 `io.Writer` 写入时核验长度和 SHA-256。出错时丢弃已写入的内容。可单独用 `GetArtifact` 查询来源和有效期。
 
+### 用 SDK 和命令行生成构建清单
+
+[Go 示例](examples/batch/main.go) 和 [CI 脚本](examples/batch/ci.sh) 处理同一份[构建目标列表](examples/batch/targets.txt)。每行一个目标，两种客户端各创建一个沙盒，上传输入，执行 `LC_ALL=C sort -u`，再导出并校验 `plan.txt`。样例输出依次为 `api`、`cli`、`sdk`，每行末尾都有换行。
+
+在仓库根目录运行。设置 `EXECNOOK_API_URL`、`EXECNOOK_PROJECT`，通过运行环境提供含 `execute`、`files`、`artifacts:read` 的 `EXECNOOK_PROJECT_TOKEN`。将模板 ID 换成已批准且含 `/bin/sh` 和 `sort` 的版本，需允许 15 分钟沙盒时限和 2 分钟执行。以下命令使用新的输出路径。
+
+```sh
+set -eu
+template=sh-ci-1
+go build -o sandboxctl ./cmd/sandboxctl
+export PATH="$PWD:$PATH"
+go run ./examples/batch "$template" examples/batch/targets.txt > sdk-plan.txt
+sh examples/batch/ci.sh "$template" examples/batch/targets.txt cli-plan.txt
+cmp sdk-plan.txt cli-plan.txt
+cat cli-plan.txt
+```
+
+SDK 示例在内存中校验小文件，成功后才写标准输出。CI 脚本只向新文件下载。只在命令成功后发布产物。执行 ID 写入标准错误，等待中断时可以用 `sandboxctl execution get ID` 查状态，避免重复提交。脚本保留远端程序的失败退出码。两者在拿到沙盒 ID 后立即登记退出清理，即使等待失败也会请求删除，删除请求失败会让作业失败。进程被强制终止时由沙盒到期机制兜底。
+
+在安装了 Go、`sh` 和 `sort` 的开发机上运行 `EXECNOOK_TEST_BATCH_CLI=1 go test -count=1 -v ./examples/batch`。测试使用本机 HTTP 路由、临时工作区和实际编译的 CLI，检查输入、排序、摘要失败与清理。连接真实控制面和节点时使用上面的两条示例命令。
+
 ## Worker 注册与容量上报
 
 应用迁移 `0009_worker_registration.sql`，用 `EXECNOOK_POSTGRES_DSN` 连接数据库并启动 `sandboxd api`。跨主机联调通过 TLS 入口访问。Worker 使用独立的节点 Bearer 凭据，由可信数据库操作员按 Worker ID 预配。数据库只保存凭据原文 UTF-8 字节的 SHA-256 摘要。生成独立的高熵凭据后，通过约定的密钥渠道把原文交给 Worker，并由操作员把摘要写入数据库。

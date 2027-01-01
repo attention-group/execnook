@@ -1,0 +1,2 @@
+ci.sh text eol=lf
+targets.txt text eol=lf
