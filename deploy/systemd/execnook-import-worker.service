@@ -1,5 +1,8 @@
+# Legacy split-layout unit. The unified execnook-worker.service already claims
+# import and export work when EXECNOOK_S3_ENDPOINT is set, so this unit must
+# stay disabled on a node running the unified worker.
 [Unit]
-Description=ExecNook node import and export worker
+Description=ExecNook node import and export worker (legacy split layout)
 After=network-online.target docker.service
 Wants=network-online.target docker.service
 

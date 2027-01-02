@@ -1,14 +1,14 @@
 # ExecNook Linux 节点部署
 
-本目录把控制面之外的所有节点侧进程装进 systemd：两个 worker 进程（执行与文件传输）和独立的截止时间 reaper，并提供 `sandboxd doctor` 作为安装前与排障时的自检。节点进程不监听网络端口，只主动访问 PostgreSQL、对象存储和本机 Docker Engine。
+本目录把控制面之外的所有节点侧进程装进 systemd：统一的节点 worker（`sandboxd worker`：注册与容量心跳、沙盒初始化与清理、命令执行、文件导入导出）和独立的截止时间 reaper，并提供 `sandboxd doctor` 作为安装前与排障时的自检。节点进程不监听网络端口，只主动访问 PostgreSQL、对象存储、控制面与本机 Docker Engine。
 
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
 | `systemd/execnook-doctor.service` | 一次性预检（`sandboxd doctor`），安装后手动运行 |
-| `systemd/execnook-worker.service` | 执行 worker（`sandboxd execution-worker`） |
-| `systemd/execnook-import-worker.service` | 导入/导出 worker（`sandboxd import-worker`） |
+| `systemd/execnook-worker.service` | 统一节点 worker（`sandboxd worker`），默认启用 |
+| `systemd/execnook-import-worker.service` | 旧版拆分布局的导入/导出 worker（`sandboxd import-worker`）；统一 worker 节点上保持停用，仅作对照保留 |
 | `systemd/execnook-reaper.service` | 截止时间 reaper（`sandboxd reaper -interval 15s`） |
 | `node.env.example` | `/etc/execnook/node.env` 的模板 |
 
@@ -43,7 +43,8 @@ docker build --platform linux/amd64 -f images/sandbox-fs/Dockerfile -t execnook/
 install -d -m 0755 /srv/execnook-workspaces /srv/execnook-node-state
 install -d -m 0700 /etc/execnook
 install -m 0600 deploy/node.env.example /etc/execnook/node.env
-# 编辑 /etc/execnook/node.env：至少填写 EXECNOOK_NODE_ID、EXECNOOK_POSTGRES_DSN 与 EXECNOOK_S3_*
+# 编辑 /etc/execnook/node.env：至少填写 EXECNOOK_NODE_ID、EXECNOOK_DISK_ID、
+# EXECNOOK_CONTROL_PLANE、EXECNOOK_WORKER_TOKEN、EXECNOOK_POSTGRES_DSN 与 EXECNOOK_S3_*
 
 # 4. 安装前自检：必须退出码 0
 /usr/local/bin/sandboxd doctor -socket /var/run/docker.sock \
@@ -52,7 +53,9 @@ install -m 0600 deploy/node.env.example /etc/execnook/node.env
 # 5. 安装并启用单元
 install -m 0644 deploy/systemd/*.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now execnook-worker.service execnook-import-worker.service execnook-reaper.service
+systemctl enable --now execnook-worker.service execnook-reaper.service
+# 统一 worker 已在一个进程内领取执行、初始化、清理与文件传输；旧版
+# execnook-import-worker.service 在统一 worker 节点上不要启用（二者会重复领取）。
 ```
 
 ## 自检：`sandboxd doctor`
@@ -94,8 +97,8 @@ journalctl -u execnook-doctor.service -n 50 --no-pager
 
 | 单元 | 启动命令 | 说明 |
 | --- | --- | --- |
-| `execnook-worker.service` | `sandboxd execution-worker -node $EXECNOOK_NODE_ID -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state` | 领取并执行排队命令，启动前先把截止时间写入状态目录；`ExecStartPre` 运行 `sandboxd doctor` |
-| `execnook-import-worker.service` | `sandboxd import-worker -node $EXECNOOK_NODE_ID -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state` | 处理工作区导入与导出，复用同一隔离镜像 `execnook/sandbox-fs:1`；`ExecStartPre` 运行 `sandboxd doctor` |
+| `execnook-worker.service` | `sandboxd worker -node $EXECNOOK_NODE_ID -disk-id $EXECNOOK_DISK_ID -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state -socket /var/run/docker.sock -interval 1s` | 统一节点进程：取 `worker` 与 `execution-worker` 两把实例锁 → 启动对账 → 注册与容量心跳 → 领取初始化/清理/执行/导入导出；`ExecStartPre` 运行 `sandboxd doctor` |
+| `execnook-import-worker.service` | `sandboxd import-worker -node $EXECNOOK_NODE_ID -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state` | 旧版拆分布局的导入/导出 worker，复用同一隔离镜像 `execnook/sandbox-fs:1`；**与统一 worker 不能同时启用**（旧命令不持有 `worker` 锁，会重复领取），仅作对照保留 |
 | `execnook-reaper.service` | `sandboxd reaper -node $EXECNOOK_NODE_ID -state-dir /srv/execnook-node-state/deadlines -socket /var/run/docker.sock -interval 15s` | 独立于 worker 常驻，结束「截止时间已过但 worker 已失联」的容器；单趟模式（`-interval 0`）可用于排查 |
 | `execnook-doctor.service` | `sandboxd doctor ...` | 一次性自检，不随开机启用 |
 
@@ -107,24 +110,27 @@ journalctl -u execnook-doctor.service -n 50 --no-pager
 
 | 变量 | 必填 | 用途 |
 | --- | --- | --- |
-| `EXECNOOK_NODE_ID` | 是 | 节点 worker ID；展开到单元命令行 `-node` |
+| `EXECNOOK_NODE_ID` | 是 | 节点 worker ID；展开到单元命令行 `-node`，同时用于注册与心跳 |
+| `EXECNOOK_DISK_ID` | 是 | 工作区卷的稳定标识；展开到 `-disk-id` 并写入工作区台账，已有状态目录上更换会被拒绝 |
+| `EXECNOOK_CONTROL_PLANE` | 是 | 控制面基址，worker 用它注册、续租与领取 |
+| `EXECNOOK_WORKER_TOKEN` | 是 | 为 `EXECNOOK_NODE_ID` 签发的节点凭据；只从 `0600` 的环境文件读取，不出现在命令行 |
 | `EXECNOOK_POSTGRES_DSN` | 是 | 节点访问控制面 PostgreSQL 的连接串 |
-| `EXECNOOK_S3_ENDPOINT` | 是（import-worker） | S3 兼容对象存储地址 |
-| `EXECNOOK_S3_BUCKET` | 是（import-worker） | 桶名 |
+| `EXECNOOK_S3_ENDPOINT` | 是（文件传输） | S3 兼容对象存储地址；设置后统一 worker 才领取导入/导出 |
+| `EXECNOOK_S3_BUCKET` | 是（文件传输） | 桶名 |
 | `EXECNOOK_S3_REGION` | 否 | 区域，默认 `us-east-1` |
-| `EXECNOOK_S3_ACCESS_KEY` / `EXECNOOK_S3_SECRET_KEY` | 是（import-worker） | 对象存储凭据 |
+| `EXECNOOK_S3_ACCESS_KEY` / `EXECNOOK_S3_SECRET_KEY` | 是（文件传输） | 对象存储凭据 |
 | `EXECNOOK_S3_PREFIX` | 否 | 桶内前缀 |
 | `EXECNOOK_S3_SESSION_TOKEN` | 否 | 临时凭据会话令牌 |
 
 ## 运维与排障
 
 ```sh
-systemctl status execnook-worker.service execnook-import-worker.service execnook-reaper.service --no-pager
-journalctl -u execnook-worker.service -u execnook-import-worker.service -u execnook-reaper.service -n 100 --no-pager
+systemctl status execnook-worker.service execnook-reaper.service --no-pager
+journalctl -u execnook-worker.service -u execnook-reaper.service -n 100 --no-pager
 # reaper 单趟排查（退出码非零表示仍有容器未被确认结束，需要再次运行）
 sandboxd reaper -node "$EXECNOOK_NODE_ID" -state-dir /srv/execnook-node-state/deadlines
 ```
 
-- 修改 `/etc/execnook/node.env` 后执行 `systemctl restart execnook-worker.service execnook-import-worker.service execnook-reaper.service`。
-- 停止节点进程：`systemctl disable --now execnook-worker.service execnook-import-worker.service execnook-reaper.service`；状态目录与工作区卷保留，不随卸载删除。
+- 修改 `/etc/execnook/node.env` 后执行 `systemctl restart execnook-worker.service execnook-reaper.service`。
+- 停止节点进程：`systemctl disable --now execnook-worker.service execnook-reaper.service`；状态目录与工作区卷保留，不随卸载删除。
 - 单元不注册对外端口；节点需要出站访问 PostgreSQL 与对象存储，以及本地 `/var/run/docker.sock`。

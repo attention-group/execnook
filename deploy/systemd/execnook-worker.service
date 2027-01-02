@@ -1,5 +1,5 @@
 [Unit]
-Description=ExecNook node execution worker
+Description=ExecNook node worker (registration, sandboxes, executions and file transfers)
 After=network-online.target docker.service
 Wants=network-online.target docker.service
 
@@ -9,7 +9,7 @@ Type=simple
 User=root
 EnvironmentFile=/etc/execnook/node.env
 ExecStartPre=/usr/local/bin/sandboxd doctor -socket /var/run/docker.sock -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state
-ExecStart=/usr/local/bin/sandboxd execution-worker -node ${EXECNOOK_NODE_ID} -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state
+ExecStart=/usr/local/bin/sandboxd worker -node ${EXECNOOK_NODE_ID} -disk-id ${EXECNOOK_DISK_ID} -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state -socket /var/run/docker.sock -interval 1s
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=90

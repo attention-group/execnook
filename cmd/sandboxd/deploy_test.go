@@ -110,10 +110,14 @@ func TestDeploySystemdUnitsMatchSandboxdCommands(t *testing.T) {
 	expectations := []unitExpectation{
 		{
 			file:    "execnook-worker.service",
-			command: "execution-worker",
+			command: "worker",
 			required: []string{
 				"EnvironmentFile=/etc/execnook/node.env",
 				"ExecStartPre=/usr/local/bin/sandboxd doctor -socket /var/run/docker.sock -workspace-root /srv/execnook-workspaces -state-dir /srv/execnook-node-state",
+				"-node ${EXECNOOK_NODE_ID}",
+				"-disk-id ${EXECNOOK_DISK_ID}",
+				"-socket /var/run/docker.sock",
+				"-interval 1s",
 				"Restart=on-failure",
 				"KillSignal=SIGTERM",
 			},
@@ -253,7 +257,8 @@ func TestDeployEnvExampleCoversEveryUnitVariable(t *testing.T) {
 		defined[key] = value
 	}
 	for _, key := range []string{
-		"EXECNOOK_NODE_ID", "EXECNOOK_POSTGRES_DSN", "EXECNOOK_S3_ENDPOINT",
+		"EXECNOOK_NODE_ID", "EXECNOOK_DISK_ID", "EXECNOOK_CONTROL_PLANE",
+		"EXECNOOK_WORKER_TOKEN", "EXECNOOK_POSTGRES_DSN", "EXECNOOK_S3_ENDPOINT",
 		"EXECNOOK_S3_BUCKET", "EXECNOOK_S3_REGION",
 		"EXECNOOK_S3_ACCESS_KEY", "EXECNOOK_S3_SECRET_KEY",
 	} {
@@ -313,5 +318,33 @@ func TestDeployREADMEInstallsEveryUnitAndDiagnostic(t *testing.T) {
 		if !strings.Contains(readme, want) {
 			t.Fatalf("deploy/README.md omits %q", want)
 		}
+	}
+}
+
+// TestDeployUnifiedWorkerReplacesTheSplitLayout pins the shipped layout to the
+// unified node worker: execnook-worker.service must run `sandboxd worker`, and
+// because the legacy import worker does not hold the worker instance lock it
+// must be labelled legacy and the README must tell operators not to enable it
+// next to the unified worker.
+func TestDeployUnifiedWorkerReplacesTheSplitLayout(t *testing.T) {
+	worker := parseDeployUnit(t, filepath.Join(deployDir, "systemd", "execnook-worker.service"))
+	cmd := firstUnitValue(t, worker, "Service.ExecStart")
+	if !strings.Contains(cmd, "sandboxd worker ") {
+		t.Fatalf("execnook-worker.service must run the unified worker, got %q", cmd)
+	}
+	legacy := parseDeployUnit(t, filepath.Join(deployDir, "systemd", "execnook-import-worker.service"))
+	if desc := firstUnitValue(t, legacy, "Unit.Description"); !strings.Contains(desc, "legacy") {
+		t.Fatalf("import worker unit must be marked legacy, got %q", desc)
+	}
+	raw, err := os.ReadFile(filepath.Join(deployDir, "README.md"))
+	if err != nil {
+		t.Fatalf("read deploy/README.md: %v", err)
+	}
+	readme := string(raw)
+	if !strings.Contains(readme, "enable --now execnook-worker.service execnook-reaper.service") {
+		t.Fatalf("deploy/README.md does not enable the unified worker and reaper")
+	}
+	if !strings.Contains(readme, "不能同时启用") {
+		t.Fatalf("deploy/README.md does not warn that the legacy import worker cannot run next to the unified worker")
 	}
 }
