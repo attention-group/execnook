@@ -14,6 +14,10 @@ func (s sandboxDBService) SubmitExecution(ctx context.Context, projectID, sandbo
 	if err != nil {
 		return httpapi.Execution{}, sandboxAPIError(err)
 	}
+	// A retry can refer to an attempt settled before a database restore.
+	if key != "" {
+		return s.GetExecution(ctx, projectID, id)
+	}
 	return httpapi.Execution{ID: id, SandboxID: sandboxID, Status: "queued"}, nil
 }
 

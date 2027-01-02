@@ -75,7 +75,7 @@ curl -sS -X POST "http://127.0.0.1:8080/v1/projects/example/sandboxes/$SID/execu
   --data '{"argv":["go","test","./..."],"cwd":"src","timeout_seconds":120}'
 ```
 
-HTTP 202 返回执行 ID、沙盒 ID 和 `queued` 状态。入队占用项目的 `queued_operations` 配额。相同项目内重放同一命令与幂等键会返回原执行 ID。输入错误的响应消息包含字段名。
+HTTP 202 返回执行 ID、沙盒 ID 和执行状态。新命令入队时状态为 `queued`，占用项目的 `queued_operations` 配额。同项目使用原沙盒、命令和幂等键重试时，服务返回原执行 ID 和当前状态。若状态为 `interrupted`、原因为 `result_unknown`，请先核实外部副作用。使用新键会提交另一条命令。输入错误的响应消息包含字段名。
 
 `cwd` 默认为工作区根目录。模板版本的 `execution_env_allowlist` 决定请求可传入的环境变量，默认为空。`execution_timeout_seconds` 是该版本允许的最长执行秒数，默认为 300。省略请求的 `timeout_seconds` 时使用该上限，实际截止时间还受沙盒到期时间约束。修改限制时预置新的模板版本。要验证入队和状态转换，使用已迁移的临时库运行下文的 `TestSandboxAPIWithPostgres`。
 
@@ -425,6 +425,18 @@ LEFT JOIN operation_attempts a
 WHERE e.reason='result_unknown' OR (e.terminal_status IS NULL AND
       (o.result IS NOT NULL OR o.attempt_version>0 OR e.started_at IS NOT NULL));
 ```
+
+### 验证恢复后的请求重放
+
+在隔离的临时 PostgreSQL 集群上，设置 libpq 的 `PGHOST`、`PGPORT` 和 `PGUSER`，使用具备建库权限的本机账号。确保 `createdb`、`psql`、`pg_dump`、`pg_restore` 在 PATH 中。从仓库根目录运行以下命令。
+
+```sh
+EXECNOOK_TEST_RESUME_DRILL=1 go test -count=1 -v -timeout 3m -run '^TestRestoreAndResume$' ./cmd/sandboxd
+```
+
+演练创建一个源库和两个独立恢复库，打印库名并保留供核查。第一份快照通过只读核对后，用 SDK 经本地 HTTP 接口重放创建、续期并检查配额。第二份快照含结果未知的执行，要求核对脚本明确阻止放行。仅在隔离副本上验证项目隔离、状态查询、同键重试、参数冲突和禁止重复领取。演练覆盖控制面与 PostgreSQL 的逻辑恢复，节点清理和对象快照仍需独立验证。
+
+### 验证迁移与回退窗口
 
 在专用临时 PostgreSQL 集群上，可用下列命令演练 0021 升级、事务失败回退、重复执行、逻辑备份恢复与异常对账。使用 libpq 的 `PGHOST`、`PGPORT`、`PGUSER` 和本机认证设置，账号需要建库权限。`createdb`、`psql`、`pg_dump`、`pg_restore` 需在 PATH 中。每次演练创建两个随机命名的临时数据库，保留以供核查。测试验证数据库中的对象引用，实际对象内容需另行核验。
 

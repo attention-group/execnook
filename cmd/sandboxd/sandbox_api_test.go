@@ -332,6 +332,9 @@ func TestSandboxAPIWithPostgres(t *testing.T) {
 	if terminal.Status != "canceled" || terminal.FinishedAt == nil || terminal.StartedAt == nil || terminal.LogStatus != "truncated" {
 		t.Fatalf("confirmed cancellation: %+v", terminal)
 	}
+	if replay := statusOf(call("POST", executions, "execute", token, command, 202)); replay.ID != active || replay.Status != terminal.Status || replay.Reason != terminal.Reason || replay.FinishedAt == nil {
+		t.Fatalf("replay lost terminal state: %+v", replay)
+	}
 	if err := postgres.FinishExecution(ctx, db, project, active, node, attempt, execution.Outcome{
 		Status: "interrupted", Reason: "result_unknown", LogStatus: "interrupted",
 	}); !errors.Is(err, postgres.ErrOperationLeaseConflict) {
